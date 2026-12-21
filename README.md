@@ -143,3 +143,7 @@ The [reference](docs/reference.md) covers configuration, echo cancellation, dire
 npm test            # fake microphone, speaker and agent
 npm run e2e         # real Claude, uses your subscription
 ```
+
+## License
+
+[MIT](LICENSE). The speech models are downloaded separately and have their own licenses.
