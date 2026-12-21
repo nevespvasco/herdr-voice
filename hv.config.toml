@@ -1,0 +1,70 @@
+# Configuração do hv. Procura-se em ./hv.config.toml e depois em ~/.config/hv/config.toml.
+
+[agent]
+model = "sonnet"                 # "" = o modelo por defeito do teu Claude Code; "opus", "haiku"; ou um modelo local do Ollama: "ollama:mistral" (hv models mostra o que tens; também em Settings > Look)
+ollamaUrl = "http://localhost:11434"   # onde está o Ollama
+permissionMode = "default"       # default | acceptEdits | plan | bypassPermissions
+interruptAgentOnBargeIn = true   # falar por cima interrompe o agente quando ele está a responder
+
+[audio]
+mic = ""                         # node do PipeWire para captar ("" = auto; usa echo-cancel se existir)
+speaker = ""                     # node do PipeWire para tocar ("" = defeito)
+
+[echo]
+# auto: usa uma fonte echo-cancel se existir, senão "duck"
+# aec: confia na fonte de eco cancelado; headphones: sem proteção
+# duck: enquanto fala, só aceita barge-in com VAD rigoroso e voz alta
+# mute: half-duplex, microfone ignorado enquanto fala
+mode = "auto"
+duckThreshold = 0.85
+duckMinRms = 0.03
+
+[vad]
+threshold = 0.4                  # mais baixo apanha voz mais baixa (0.5 = mais rigoroso)
+minSilence = 1.0                 # segundos de pausa que fecham a frase (hesitações como "uh…" não a cortam; 0.6 = mais rápido, corta mais)
+minSpeech = 0.25
+
+[stt]
+minSegmentMs = 400
+minWords = 2                     # com menos palavras é ruído (exceto sim/não/para)
+engine = "whisper"               # whisper (GPU, muito melhor em português) | parakeet (CPU). Sem GPU/venv, cai para o parakeet sozinho (HV_STT=parakeet força)
+python = "~/whisper-env/bin/python"   # Python com faster-whisper instalado
+model = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"   # tem de estar na cache do Hugging Face (nunca vai à rede)
+device = "cuda"                  # cuda | cpu
+vocabulary = ["Claude Code", "Herdr", "hv", "terminal", "separador", "espaço", "painel", "ficheiro", "pull request", "PR", "commit"]
+vocabularyEn = ["Claude Code", "Herdr", "hv", "terminal", "tab", "space", "pane", "file", "pull request", "PR", "commit"]   # o que ajuda o Whisper em inglês
+
+[tts]
+speed = 1.0
+
+[narration]
+enabled = true
+minIntervalSec = 8
+
+[ui]
+greeting = true                  # diz "Estou a ouvir." ao arrancar
+language = "auto"                # auto | pt | en. auto: respondo na língua em que falares; pt/en fixam (também: "speak English", hv ctl language, HV_LANG)
+
+[voices]
+pt = "vits-piper-pt_PT-tugao-medium"   # pastas em models/ (npm run models descarrega-as)
+en = "vits-piper-en_US-lessac-medium"
+
+[app]
+control = true                   # o agente pode abrir terminais/agentes na app Herdr (fechar e apagar pedem sempre confirmação por voz)
+bin = ""                         # caminho do herdr-app ("" = o do PATH ou ~/.local/bin; também HV_HERDR_APP)
+
+[permissions]
+mode = "do"                      # "do": faz o que dizes, só pergunta o irreversível (rm -r, sudo, git push --force, enviar mensagens, fechar a app…) ou se tiver dúvidas; "ask": pergunta tudo o que é importante (comandos, escrever, apagar, fechar…); "auto": nunca pergunta. Troca-se a meio: «não me perguntes nada» / «volta a perguntar», tecla a, hv ctl allow auto|ask (HV_PERMISSIONS)
+readOnlyAuto = true              # ler (Read, ls, find, git status…) não pergunta; escrever, apagar e o resto perguntam sempre
+
+# Correções de termos técnicos mal transcritos
+[substitutions]
+"vite" = "Vite"
+"pínia" = "Pinia"
+"type script" = "TypeScript"
+"guit" = "Git"
+"gite" = "Git"
+"cloud code" = "Claude Code"
+"clawed code" = "Claude Code"
+"claud code" = "Claude Code"
+"clod code" = "Claude Code"

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Descarrega os modelos do sherpa-onnx para ./models (fora do git).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p models # num clone novo ainda não existe
+cd models
+BASE=https://github.com/k2-fsa/sherpa-onnx/releases/download
+
+get() { # url, marker
+  if [ -e "$2" ]; then echo "ok: $2"; return; fi
+  echo "a descarregar $1"
+  case "$1" in
+    *.tar.bz2) curl -fL --retry 3 "$1" | tar xj ;;
+    *) curl -fL --retry 3 -o "$2" "$1" ;;
+  esac
+}
+
+get "$BASE/asr-models/silero_vad.onnx" silero_vad.onnx
+get "$BASE/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2" sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
+get "$BASE/tts-models/vits-piper-pt_PT-tugao-medium.tar.bz2" vits-piper-pt_PT-tugao-medium
+# voz em inglês (só é usada se escolheres inglês: "speak English" ou language = "en")
+get "$BASE/tts-models/vits-piper-en_US-lessac-medium.tar.bz2" vits-piper-en_US-lessac-medium
+echo "modelos prontos em $(pwd)"

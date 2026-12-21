@@ -1,0 +1,145 @@
+<p align="center">
+  <img src="docs/images/hero.png" alt="herdr-voice: talk to Claude Code out loud. A terminal shows a spoken conversation about ramen and a food day in Lisbon." width="100%">
+</p>
+
+# herdr-voice (`hv`)
+
+`hv` lets you talk to [Claude Code](https://code.claude.com) instead of typing. You speak, a pause ends your sentence, Claude does the work, and the answer is read back to you. When it needs permission it asks out loud, and you say yes or no.
+
+Speech recognition and the voices run on your machine, so your audio never leaves it. The text of the conversation, and the files Claude reads, go to the model through your existing Claude Code login.
+
+- **Interrupt it.** Talk over the voice and it goes quiet. If Claude is mid-answer, it stops and listens.
+- **English and Portuguese.** `hv` detects which one you speak and switches its voice, commands and replies to match.
+- **Hands-free permissions.** Say "yes", "no", "always", "never" or "accept all".
+- **Local models too.** Use Claude, or any Ollama model that supports tools.
+- **Works in any terminal.** It also has an optional integration with the Herdr app.
+
+![A conversation in hv: two spoken requests, the files Claude read and wrote, and its answers](docs/images/conversation.png)
+
+## Requirements
+
+- Linux with PipeWire (`pw-record` and `pw-play`)
+- Node.js 22 or newer
+- Claude Code, installed and logged in
+- About 720 MB of disk space for the speech models
+- Optional: an NVIDIA GPU, for more accurate recognition with Whisper
+
+## Install
+
+```bash
+git clone https://github.com/nevespvasco/herdr-voice.git
+cd herdr-voice
+npm install
+npm run models                # voice detection, recognition and voices
+npm run build
+bash scripts/install-bin.sh   # creates ~/.local/bin/hv
+hv doctor                     # checks models, audio and GPU
+```
+
+This is enough to start: without Whisper, `hv` uses the Parakeet recognizer on the CPU.
+
+<details>
+<summary><b>Add Whisper on the GPU</b> (recommended if you have one)</summary>
+
+`hv` looks for a Python environment at `~/whisper-env` and never downloads the Whisper model by itself, so fetch it once:
+
+```bash
+python3 -m venv ~/whisper-env
+~/whisper-env/bin/pip install faster-whisper nvidia-cublas-cu12 nvidia-cudnn-cu12
+~/whisper-env/bin/python -c "from faster_whisper import download_model; download_model('mobiuslabsgmbh/faster-whisper-large-v3-turbo')"
+```
+
+You can change the path, model and device under `[stt]` in `hv.config.toml`.
+
+</details>
+
+## Use
+
+```bash
+cd ~/my-project
+hv                  # start talking
+HV_LANG=en hv       # start in English and stay there
+hv --text           # type instead of using the microphone
+```
+
+| Say | What happens |
+| --- | --- |
+| "Stop" | The voice goes quiet and Claude is interrupted |
+| "Repeat that" | Reads the last answer again |
+| "Speak English" / "fala português" | Switches language |
+| "Just do what I say" / "Ask me again" | Changes the permission mode |
+
+| Key | Action | Key | Action |
+| --- | --- | --- | --- |
+| `Space` | Voice on or off | `a` | Next permission mode |
+| `m` | Mute the microphone | `l` | Switch language |
+| `x` | Stop | `t` | Type a message |
+| `p` | Repeat the answer | `r` | Open the session in Claude Code |
+| `n` | Narration on or off | `q` | Quit |
+
+You can control a running `hv` from another terminal with `hv ctl`, for example `hv ctl voice` or `hv ctl stop`.
+
+## Permissions
+
+> [!WARNING]
+> By default, `hv` runs commands and writes files **without asking**. It only stops for actions it recognizes as risky. This is a list of patterns, not a sandbox. To be asked about every change, start with `HV_PERMISSIONS=ask hv`.
+
+![hv asking for permission before it runs rm -r on a folder](docs/images/permission.png)
+
+| Mode | What it asks about |
+| --- | --- |
+| `ask` | Every write, command and app change. Reading files is free. |
+| `do` (default) | Only what is hard to undo or leaves your machine: `rm -r`, `sudo`, `git push --force`, sending messages and similar. |
+| `auto` | Nothing, including risky actions. |
+
+Switch at any time by voice, with the `a` key, or with `hv ctl allow ask|do|auto`. Turning on `auto` by voice asks you to confirm first. A tool you answered "never" to stays blocked in every mode until you quit or clear the rules.
+
+## Choose a model
+
+```bash
+hv models                 # Claude models, plus the Ollama models you have
+hv model opus
+hv model ollama:mistral
+```
+
+## Herdr app integration (optional)
+
+If you use the Herdr desktop app, `hv` can open terminals and agents there, and you get a small button that shows what it is doing:
+
+![The states of the hv button: off, listening, muted, thinking, working, speaking and asking](docs/images/button.png)
+
+```bash
+bash scripts/install-herdr-app.sh
+```
+
+The installer adds the button, keyboard shortcuts and settings to `~/.config/herdr-app`. It saves copies of the key and program files it changes, ending in `.bak-hv`.
+
+## How it works
+
+```mermaid
+flowchart LR
+  mic([Microphone]) --> vad[Voice detection<br/>Silero]
+  vad --> stt[Recognition<br/>Whisper or Parakeet]
+  stt --> agent[Claude Agent SDK]
+  agent --> split[Split into sentences]
+  split --> tts[Voice<br/>Piper]
+  tts --> out([Speaker])
+  agent <--> gate{Permission<br/>gate}
+  gate <-->|asks out loud| you([You])
+```
+
+The [reference](docs/reference.md) covers configuration, echo cancellation, direct mode, logs and the source layout.
+
+## Good to know
+
+- **Use headphones or echo cancellation.** Otherwise the microphone hears `hv` speaking. See [Echo](docs/reference.md#echo).
+- **Conversations are logged as text on your disk**, in `~/.local/state/hv/sessions`. Audio is never saved.
+- **Only start it in folders you trust.** `hv` reads `hv.config.toml` from the current folder, and that file can change the permission mode and which programs it runs.
+- **Some output is only in Portuguese**, including `hv doctor`, the installers and most code comments. The voice and the main screen support both languages.
+
+## Development
+
+```bash
+npm test            # fake microphone, speaker and agent
+npm run e2e         # real Claude, uses your subscription
+```
