@@ -21,7 +21,7 @@ Speech recognition and the voices run on your machine, so your audio never leave
 - Linux with PipeWire (`pw-record` and `pw-play`)
 - Node.js 22 or newer
 - Claude Code, installed and logged in
-- About 720 MB of disk space for the speech models
+- About 1.3 GB of disk space: 800 MB of speech models, the rest dependencies
 - Optional: an NVIDIA GPU, for more accurate recognition with Whisper
 
 ## Install
@@ -35,6 +35,8 @@ npm run build
 bash scripts/install-bin.sh   # creates ~/.local/bin/hv
 hv doctor                     # checks models, audio and GPU
 ```
+
+The speech models go to `~/.local/share/hv/models`.
 
 This is enough to start: without Whisper, `hv` uses the Parakeet recognizer on the CPU.
 
@@ -109,6 +111,32 @@ hv models                 # Claude models, plus the Ollama models you have
 hv model opus
 hv model ollama:mistral
 ```
+
+## Herdr plugin (optional)
+
+If you use [Herdr](https://herdr.dev) in the terminal (0.9.5 or newer), you can install `hv` as a plugin instead of cloning it:
+
+```bash
+herdr plugin install nevespvasco/herdr-voice
+```
+
+The first install downloads the speech models, so it takes a while. Then bind the actions you want in Herdr's `config.toml`:
+
+```toml
+[[keys.command]]
+key = "prefix+m"
+type = "plugin_action"
+command = "nevespvasco.hv.voice"
+description = "hv: voice on/off"
+
+[[keys.command]]
+key = "prefix+u"
+type = "plugin_action"
+command = "nevespvasco.hv.stop"
+description = "hv: stop talking"
+```
+
+`voice` starts `hv` in a pane next to the one you are in, working in that pane's folder. After that it turns the voice on and off. There are also `mute`, `narrate`, `repeat` and `new`. Put your settings in `~/.config/hv/config.toml`, because updates replace the plugin's own files.
 
 ## Herdr app integration (optional)
 

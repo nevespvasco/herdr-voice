@@ -46,6 +46,15 @@ export const ROOT = (() => {
   return d;
 })();
 
+/**
+ * Os modelos (uns 800 MB) ficam fora do código, para uma atualização não os descarregar outra vez. Quem já os tem em
+ * ./models continua a usá-los. scripts/download-models.sh segue a mesma regra.
+ */
+function defaultModels(): string {
+  const here = join(ROOT, "models");
+  return existsSync(here) ? here : join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "hv/models");
+}
+
 const DEFAULTS: Config = {
   agent: { model: "", ollamaUrl: "http://localhost:11434", permissionMode: "default", interruptAgentOnBargeIn: true },
   audio: { mic: "", speaker: "" },
@@ -71,7 +80,7 @@ const DEFAULTS: Config = {
   // ler (Read, ls, find, git status…) corre sem perguntar; escrever, apagar e o resto perguntam sempre
   permissions: { readOnlyAuto: true, mode: "do" },
   substitutions: {},
-  modelsDir: join(ROOT, "models"),
+  modelsDir: defaultModels(),
   ignored: [],
 };
 

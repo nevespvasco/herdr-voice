@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { loadConfig } from "../src/config.js";
 import { watchApp } from "../src/app/alive.js";
 import { cliLang } from "../src/cli-lang.js";
+import { PLUGIN_ACTIONS, notify, openPane, pluginCwd } from "../src/herdr/plugin.js";
 import { COMMANDS, NotRunning, send } from "../src/control/socket.js";
 import { UserError } from "../src/errors.js";
 import { problems } from "../src/preflight.js";
@@ -21,6 +22,7 @@ const EXIT_NOT_RUNNING = 3;
 async function main() {
   const sub = argv[0];
   if (sub === "ctl") return ctl(argv.slice(1));
+  if (sub === "plugin") return plugin(argv[1] ?? "");
   if (sub === "spike") return (await import("../src/spike.js")).spike(loadConfig(), cliLang());
   if (sub === "doctor") return doctor();
   if (sub === "log") return showLog(argv.slice(1));
@@ -49,6 +51,27 @@ async function say(text: string) {
   sp.enqueue(tts.synth(phrase), phrase);
   await new Promise((r) => sp.once("drained", r));
   process.exit(0);
+}
+
+/** The actions of herdr-plugin.toml: `voice` also starts hv, in a pane next to the one you are in. */
+async function plugin(action: string) {
+  if (!PLUGIN_ACTIONS.includes(action)) {
+    console.error(`hv plugin <${PLUGIN_ACTIONS.join("|")}>`);
+    process.exit(2);
+  }
+  try {
+    const r = await send(action);
+    console.log(r.msg);
+    if (r.ok) return;
+    process.exitCode = 1;
+    notify(r.msg);
+  } catch (e) {
+    if (e instanceof NotRunning && action === "voice") return openPane();
+    const text = e instanceof NotRunning ? L("O hv não está a correr. Liga primeiro a voz.", "hv is not running. Turn the voice on first.") : (e as Error).message;
+    console.error(text);
+    notify(text);
+    process.exitCode = 1;
+  }
 }
 
 async function ctl(args: string[]) {
@@ -86,7 +109,7 @@ async function run() {
       continue: { type: "boolean", short: "c", default: false },
     },
   });
-  const cwd = resolve(values.cwd ?? process.cwd());
+  const cwd = resolve(values.cwd ?? pluginCwd() ?? process.cwd());
   const cfg = loadConfig(cwd);
   const bad = problems(cfg, { textMode: values.text!, silent: values.silent!, lang: resolveLanguage(cfg), ui: cliLang(cfg) });
   if (bad.length) {

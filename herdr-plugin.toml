@@ -1,0 +1,54 @@
+# hv as a plugin of the terminal Herdr: herdr plugin install nevespvasco/herdr-voice
+id = "nevespvasco.hv"
+name = "hv: local voice for Claude Code"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Talk to Claude Code and hear it answer, in English or Portuguese. Speech runs on your machine. Needs Linux with PipeWire, Node 22+ and Claude Code."
+platforms = ["linux"]
+
+[[build]]
+command = ["npm", "ci", "--no-audit", "--no-fund"]
+
+[[build]]
+command = ["npm", "run", "build"]
+
+# about 800 MB, once: kept in ~/.local/share/hv/models, outside the plugin
+[[build]]
+command = ["bash", "scripts/download-models.sh"]
+
+[[actions]]
+id = "voice"
+title = "hv: voice on/off (starts hv)"
+command = ["node", "dist/bin/hv.js", "plugin", "voice"]
+
+[[actions]]
+id = "stop"
+title = "hv: stop talking"
+command = ["node", "dist/bin/hv.js", "plugin", "stop"]
+
+[[actions]]
+id = "mute"
+title = "hv: mute the microphone"
+command = ["node", "dist/bin/hv.js", "plugin", "mute"]
+
+[[actions]]
+id = "narrate"
+title = "hv: narration on/off"
+command = ["node", "dist/bin/hv.js", "plugin", "narrate"]
+
+[[actions]]
+id = "repeat"
+title = "hv: repeat the last answer"
+command = ["node", "dist/bin/hv.js", "plugin", "repeat"]
+
+[[actions]]
+id = "new"
+title = "hv: new conversation"
+command = ["node", "dist/bin/hv.js", "plugin", "new"]
+
+# if hv cannot start, the pane stays open so the reason can be read
+[[panes]]
+id = "hv"
+title = "hv"
+placement = "split"
+command = ["sh", "-c", "node dist/bin/hv.js || { printf '\\n[Enter]'; read -r _; }"]

@@ -54,7 +54,7 @@ greeting = true                  # diz "Estou a ouvir." ao arrancar
 language = "auto"                # auto | pt | en. auto: respondo na língua em que falares; pt/en fixam (também: "speak English", hv ctl language, HV_LANG)
 
 [voices]
-pt = "vits-piper-pt_PT-tugao-medium"   # pastas em models/ (npm run models descarrega-as)
+pt = "vits-piper-pt_PT-tugao-medium"   # pastas dos modelos (npm run models descarrega-as)
 en = "vits-piper-en_US-lessac-medium"
 
 [app]
