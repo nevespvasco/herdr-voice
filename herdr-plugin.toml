@@ -1,7 +1,7 @@
 # hv as a plugin of the terminal Herdr: herdr plugin install nevespvasco/herdr-voice
 id = "nevespvasco.hv"
 name = "hv: local voice for Claude Code"
-version = "0.1.0"
+version = "0.1.1"
 min_herdr_version = "0.9.5"
 description = "Talk to Claude Code and hear it answer, in English or Portuguese. Speech runs on your machine. Needs Linux with PipeWire, Node 22+ and Claude Code."
 platforms = ["linux"]

@@ -150,10 +150,12 @@ test("real whisper (GPU): understands «Claude Code» in Portuguese and English 
   const { phrase } = await import("../helpers/voices.js");
   const w = await WhisperStt.create({ python: cfg.stt.python, model: cfg.stt.model, device: cfg.stt.device, vocabulary: cfg.stt.vocabulary, loadTimeoutSec: 90 });
   try {
-    const pt = await w.transcribe(await phrase("Abre o Claude Code num separador novo e procura voos para Madrid.", { lang: "pt" }));
+    const pt = await w.transcribe(await phrase("Abre o Claude Code num separador novo e procura voos para Lisboa.", { lang: "pt" }));
     assert.equal(pt.lang, "pt");
     assert.ok((pt.prob ?? 0) > 0.9, String(pt.prob));
-    assert.match(pt.text.toLowerCase(), /madrid/);
+    // the synthetic voice changes from run to run and sometimes drops a final consonant: the words here end clearly
+    assert.match(pt.text.toLowerCase(), /claude code/);
+    assert.match(pt.text.toLowerCase(), /lisboa/);
     assert.match(pt.text.toLowerCase(), /separador/);
     const en = await w.transcribe(await phrase("Ask Claude Code how long the train from Porto to Madrid takes.", { lang: "en" }));
     assert.equal(en.lang, "en");

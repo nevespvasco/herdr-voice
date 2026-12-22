@@ -1,6 +1,6 @@
 {
   "name": "herdr-voice",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "hv: talk to Claude Code out loud, with local speech recognition and a local voice",
   "repository": {
     "type": "git",

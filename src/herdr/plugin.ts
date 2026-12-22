@@ -7,14 +7,18 @@ export const PLUGIN_ACTIONS = ["voice", "stop", "mute", "narrate", "repeat", "ne
 /** Must match `id` in [[panes]] of herdr-plugin.toml. */
 const PANE = "hv";
 
-/** The folder of the pane you were in when hv was opened as a plugin pane; undefined when hv was started any other way. */
-export function pluginCwd(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  if (env.HERDR_PLUGIN_ENTRYPOINT_ID !== PANE || !env.HERDR_PLUGIN_CONTEXT_JSON) return undefined;
+/**
+ * The folder of the pane you were in when hv was opened as a plugin pane; undefined when hv was started any other way.
+ * Null when that folder is gone: hv must not start then, because it would work in the plugin's own folder, which
+ * Herdr replaces on every update.
+ */
+export function pluginCwd(env: NodeJS.ProcessEnv = process.env): string | null | undefined {
+  if (env.HERDR_PLUGIN_ENTRYPOINT_ID !== PANE) return undefined;
   try {
-    const c = JSON.parse(env.HERDR_PLUGIN_CONTEXT_JSON);
-    return [c.focused_pane_cwd, c.workspace_cwd].find((d) => typeof d === "string" && d && existsSync(d));
+    const c = JSON.parse(env.HERDR_PLUGIN_CONTEXT_JSON ?? "{}");
+    return [c.focused_pane_cwd, c.workspace_cwd].find((d) => typeof d === "string" && d && existsSync(d)) ?? null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 

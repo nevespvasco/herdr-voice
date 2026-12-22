@@ -109,7 +109,12 @@ async function run() {
       continue: { type: "boolean", short: "c", default: false },
     },
   });
-  const cwd = resolve(values.cwd ?? pluginCwd() ?? process.cwd());
+  const from = values.cwd ?? pluginCwd();
+  if (from === null) {
+    console.error(L("✖ A pasta deste painel já não existe. Abre o hv a partir de um painel numa pasta que exista.", "✖ This pane's folder no longer exists. Open hv from a pane in a folder that does."));
+    process.exit(1);
+  }
+  const cwd = resolve(from ?? process.cwd());
   const cfg = loadConfig(cwd);
   const bad = problems(cfg, { textMode: values.text!, silent: values.silent!, lang: resolveLanguage(cfg), ui: cliLang(cfg) });
   if (bad.length) {

@@ -28,8 +28,18 @@ test("the pane works in the folder you were in, not in the plugin's", () => {
   assert.equal(pluginCwd(ctx({ focused_pane_cwd: tmpdir(), workspace_cwd: "/" })), tmpdir());
   assert.equal(pluginCwd(ctx({ focused_pane_cwd: "/no/such/recipe", workspace_cwd: tmpdir() })), tmpdir());
   assert.equal(pluginCwd(ctx({ focused_pane_cwd: tmpdir() }, "other")), undefined);
-  assert.equal(pluginCwd({ HERDR_PLUGIN_ENTRYPOINT_ID: "hv", HERDR_PLUGIN_CONTEXT_JSON: "{" }), undefined);
   assert.equal(pluginCwd({}), undefined);
+  // the folder is gone or unknown: never fall back to the plugin's own folder
+  assert.equal(pluginCwd(ctx({ focused_pane_cwd: "/no/such/recipe", workspace_cwd: "/no/such/menu" })), null);
+  assert.equal(pluginCwd({ HERDR_PLUGIN_ENTRYPOINT_ID: "hv", HERDR_PLUGIN_CONTEXT_JSON: "{" }), null);
+  assert.equal(pluginCwd({ HERDR_PLUGIN_ENTRYPOINT_ID: "hv" }), null);
+  const r = spawnSync(join(ROOT, "node_modules/.bin/tsx"), [join(ROOT, "bin/hv.ts"), "--no-ui"], {
+    env: { ...process.env, HV_LANG: "en", HV_SOCK: "/tmp/hv-plugin-none.sock", HV_MODELS: "/no/such/models", ...ctx({ focused_pane_cwd: "/no/such/recipe" }) },
+    encoding: "utf8",
+    timeout: 20000,
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /folder no longer exists/);
 });
 
 test("actions: voice opens the pane when hv is off; the others say so", () => {
