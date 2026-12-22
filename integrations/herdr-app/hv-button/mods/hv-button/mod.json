@@ -1,0 +1,1 @@
+{ "place": "none", "title": "hv: voice button", "overlay": { "kind": "window", "frame": "none", "key": "hv-button", "keep": true, "at": { "x": 1190, "y": 706 } } }

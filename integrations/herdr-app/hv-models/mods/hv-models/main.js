@@ -1,11 +1,13 @@
 // herdr-voice: escolher o modelo do agente com uma caixa de pesquisa e uma lista (Ctrl+Shift+J, ou clique direito no botão do hv).
-// Mostra o Claude e os modelos que tens na máquina (Ollama), com o atual marcado. Gerado por scripts/install-herdr-app.sh.
+// Mostra o Claude e os modelos que tens na máquina (Ollama), com o atual marcado. Funciona tal como está; scripts/install-herdr-app.sh só ajusta UI.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, notify, theme, props, closeOverlay, checking } from "herdr";
+import { exec, notify, theme, props, closeOverlay, checking, home } from "herdr";
 
-const HV = "__HV__";
-const L = (pt, en) => ("__UI__" === "pt" ? pt : en);
+const HV = `${home()}/.local/bin/hv`;
+const UI = "en";
+const L = (pt, en) => (UI === "pt" ? pt : en);
+const MISSING = L("O hv não está instalado. Vê github.com/nevespvasco/herdr-voice", "hv is not installed. See github.com/nevespvasco/herdr-voice");
 
 export default class HvModels extends View {
   init(_props, cx) {
@@ -27,6 +29,8 @@ export default class HvModels extends View {
     if (checking()) return;
     cx.spawn(async (cx) => {
       try {
+        const there = await exec("test", ["-x", HV], { timeout: 3000 });
+        if (there.code !== 0) throw new Error(MISSING);
         const r = await exec(HV, ["models", "--json"], { timeout: 6000 });
         const j = JSON.parse(r.stdout);
         this.models = j.all ?? [];

@@ -1,19 +1,20 @@
-// herdr-voice: botão "falar com o Claude". Gerado por scripts/install-herdr-app.sh.
+// herdr-voice: botão "falar com o Claude". Funciona tal como está; scripts/install-herdr-app.sh só ajusta UI e LAYOUT.
 // Um só gesto: o clique faz o que faz sentido no momento (ligar, desligar ou parar).
 // O estado vem do ficheiro que o hv escreve ao lado do socket (hv.sock.status), sem lançar processos.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, notify, readTextFile, writeTextFile, run, checking, panes, placement, layoutOptions, appHome } from "herdr";
+import { exec, notify, readTextFile, writeTextFile, run, checking, panes, placement, layoutOptions, appHome, home } from "herdr";
 
-const HV = "__HV__";
-const LAYOUT = "__LAYOUT__"; // o layout onde as opções do hv aparecem (Settings > Look)
+const HV = `${home()}/.local/bin/hv`;
+const UI = "en"; // idioma das dicas enquanto o hv não está a correr
+const LAYOUT = "main-hv"; // o layout onde as opções do hv aparecem (Settings > Look)
 const FRESH_MS = 6000; // o hv escreve de 2 em 2 s; sem isso está desligado
 const ICON = (n) => `mods/hv-button/${n}.svg`;
 
 const GREEN = "#3fb950";
 const OFF = "#6e7681";
 
-// Dicas no idioma do hv (o ficheiro de estado traz `lang`; sem hv a correr usa o português).
+// Dicas no idioma do hv (o ficheiro de estado traz `lang`; sem hv a correr usa UI).
 const TIPS = {
   pt: {
     starting: "A ligar a voz…",
@@ -29,6 +30,7 @@ const TIPS = {
     yes: "Sim",
     no: "Não",
     error: "erro",
+    missing: "O hv não está instalado. Vê github.com/nevespvasco/herdr-voice",
   },
   en: {
     starting: "Turning voice on…",
@@ -44,9 +46,10 @@ const TIPS = {
     yes: "Yes",
     no: "No",
     error: "error",
+    missing: "hv is not installed. See github.com/nevespvasco/herdr-voice",
   },
 };
-const tips = (st) => TIPS[st && st.lang === "en" ? "en" : "pt"];
+const tips = (st) => TIPS[(st ? st.lang : UI) === "pt" ? "pt" : "en"];
 
 // icon: o que mostra; color: fundo; tip: o que diz ao passar o rato; act: o que o clique faz
 function look(st, starting) {
@@ -180,9 +183,10 @@ export default class HvButton extends View {
   }
 
   ctl(cmd) {
-    exec(HV, ["ctl", cmd], { timeout: 5000 }).then((r) => {
-      if (r.code !== 0) notify({ title: "hv", body: (r.stderr || r.stdout || tips(this.status).error).trim(), level: "error" });
-    });
+    const fail = (body) => notify({ title: "hv", body, level: "error" });
+    exec(HV, ["ctl", cmd], { timeout: 5000 })
+      .then((r) => r.code !== 0 && fail((r.stderr || r.stdout || tips(this.status).error).trim()))
+      .catch((e) => fail(String(e?.message ?? e)));
   }
 
   act(a, cx) {
@@ -191,7 +195,13 @@ export default class HvButton extends View {
       this.starting = Date.now() + 15000;
       this.key = "starting";
       // sem nenhum espaço aberto não há pane para dividir: cria um espaço novo com o hv
-      this.startHv();
+      cx.spawn(async (cx) => {
+        const r = await exec("test", ["-x", HV], { timeout: 3000 }).catch(() => ({ code: 1 }));
+        if (r.code === 0) return this.startHv();
+        this.starting = 0;
+        notify({ title: "hv", body: tips(null).missing, level: "error" });
+        cx.notify();
+      });
       cx.notify();
     } else if (a !== "none") this.ctl(a);
   }

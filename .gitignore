@@ -2,3 +2,7 @@ node_modules/
 dist/
 models/
 *.log
+
+# written by `herdr-app check`
+integrations/**/gpui-kit.d.ts
+integrations/**/jsconfig.json

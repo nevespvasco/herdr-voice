@@ -150,6 +150,11 @@ bash scripts/install-herdr-app.sh
 
 The installer adds the button, keyboard shortcuts and settings to `~/.config/herdr-app`. It saves copies of the key and program files it changes, ending in `.bak-hv`.
 
+You can also add only the parts you want. Once `hv` is installed, ask your agent in Herdr to add one of these folders. Each has a `RECIPE.md` that says what it does and which programs it runs:
+
+- [hv-button](integrations/herdr-app/hv-button): the button above. Open it once with `herdr-app do mod.open '{"name":"hv-button"}'`.
+- [hv-models](integrations/herdr-app/hv-models): choose the model from a list with Ctrl+Shift+J.
+
 ## How it works
 
 ```mermaid

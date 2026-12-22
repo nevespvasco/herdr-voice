@@ -25,8 +25,9 @@ make_mod narrate narrate     "$(L Narração Narration)"             false
 make_mod tui     resume-tui  "$(L "Abrir no TUI" "Open in the TUI")" false
 # escolher o modelo: caixa de pesquisa + lista (Ctrl+Shift+O, ou clique direito no botão)
 M="$HOME_APP/mods/hv-models"; mkdir -p "$M"
-cp "$ROOT/integrations/herdr-app/hv-models/mod.json" "$M/"
-sed -e "s|__HV__|$HV|g" -e "s|__UI__|$UI|g" "$ROOT/integrations/herdr-app/hv-models/main.js" > "$M/main.js"
+SRC="$ROOT/integrations/herdr-app/hv-models/mods/hv-models"
+cp "$SRC/mod.json" "$M/"
+sed -e "s|^const UI = .*|const UI = \"$UI\";|" "$SRC/main.js" > "$M/main.js"
 rm -rf "$HOME_APP/mods/hv-model-select" # o select na barra foi retirado: o modelo escolhe-se nas Settings ou com Ctrl+Shift+J
 
 KEYS="$HOME_APP/keys.json"
@@ -48,8 +49,9 @@ echo "$(L "instalado: Ctrl+Shift+M (liga/desliga a voz), Ctrl+Shift+S (parar), C
 
 # --- botão flutuante ---
 B="$HOME_APP/mods/hv-button"; mkdir -p "$B"
-cp "$ROOT/integrations/herdr-app/hv-button/mod.json" "$ROOT"/integrations/herdr-app/hv-button/*.svg "$B/"
-sed -e "s|__HV__|$HV|g" -e "s|__LAYOUT__|$LAYOUT_NAME|g" "$ROOT/integrations/herdr-app/hv-button/main.js" > "$B/main.js"
+SRC="$ROOT/integrations/herdr-app/hv-button/mods/hv-button"
+cp "$SRC/mod.json" "$SRC"/*.svg "$B/"
+sed -e "s|^const UI = .*|const UI = \"$UI\";|" -e "s|^const LAYOUT = .*|const LAYOUT = \"$LAYOUT_NAME\";|" "$SRC/main.js" > "$B/main.js"
 # o botão é uma janela sem moldura nem fundo (só o ícone; fundo ao passar o rato) que a app guarda e reabre sozinha.
 # Versões intermédias puseram-no num bloco flutuante do layout (a app desenha-lhe uma moldura): tira-o de lá
 LAYOUT="$HOME_APP/layouts/main.json"

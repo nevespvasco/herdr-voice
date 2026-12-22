@@ -532,4 +532,23 @@ test("installer: adds the hv options to the layout and hv to the programs, witho
   assert.equal(progs.hv.name, "hv voz");
   assert.ok(progs.hv.run[0].endsWith("/hv"));
   assert.match(readFileSync(join(home, "mods", "hv-button", "main.js"), "utf8"), /const LAYOUT = "main-hv"/);
+  for (const m of ["hv-button", "hv-models"]) assert.match(readFileSync(join(home, "mods", m, "main.js"), "utf8"), /^const UI = "pt";$/m);
+});
+
+test("each shared Herdr app mod works when its folder is copied as it is", async () => {
+  const { existsSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  for (const m of ["hv-button", "hv-models"]) {
+    const dir = join("integrations", "herdr-app", m);
+    for (const f of ["RECIPE.md", "preview.png", `mods/${m}/mod.json`]) assert.ok(existsSync(join(dir, f)), `${m}/${f}`);
+    const code = readFileSync(join(dir, "mods", m, "main.js"), "utf8");
+    assert.doesNotMatch(code, /__[A-Z]+__/); // nobody fills placeholders in for a person who copies the folder
+    assert.match(code, /^const HV = `\$\{home\(\)\}\/\.local\/bin\/hv`;$/m);
+    assert.match(code, /^const UI = "en"/m);
+  }
+  const keys = JSON.parse(readFileSync("integrations/herdr-app/hv-models/keys.json", "utf8"));
+  assert.deepEqual(keys, { global: { "ctrl-shift-j": "mod.open:hv-models" } });
+  // a fixed size cut off the "yes" button when hv asks for permission
+  const overlay = JSON.parse(readFileSync("integrations/herdr-app/hv-button/mods/hv-button/mod.json", "utf8")).overlay;
+  assert.equal(overlay.width, undefined);
 });
