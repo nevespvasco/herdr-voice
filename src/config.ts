@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,7 @@ export interface Config {
   agent: { model: string; ollamaUrl: string; permissionMode: string; interruptAgentOnBargeIn: boolean };
   audio: { mic: string; speaker: string };
   echo: { mode: EchoMode; duckThreshold: number; duckMinRms: number };
-  vad: { threshold: number; minSilence: number; minSpeech: number };
+  vad: { threshold: number; minSilence: number; earlySilence: number; minSpeech: number };
   stt: {
     minSegmentMs: number;
     minWords: number;
@@ -25,7 +25,9 @@ export interface Config {
     vocabularyEn: string[];
   };
   tts: { speed: number };
-  narration: { enabled: boolean; minIntervalSec: number };
+  narration: { enabled: boolean; minIntervalSec: number; waitSound: boolean };
+  /** Registo da conversa em texto, no teu disco; keepDays 0 guarda para sempre. */
+  log: { enabled: boolean; keepDays: number };
   ui: { greeting: boolean; language: LangSetting };
   voices: Record<Lang, string>;
   app: { control: boolean; bin: string };
@@ -33,6 +35,8 @@ export interface Config {
   permissions: { readOnlyAuto: boolean; mode: "ask" | "do" | "auto" };
   substitutions: Record<string, string>;
   modelsDir: string;
+  /** chaves de um hv.config.toml da pasta atual que não se aplicaram (só a tua config as pode mudar) */
+  ignored: string[];
 }
 
 /** Raiz do repositório (funciona a partir de src/ com tsx e de dist/src/ depois do build). */
@@ -46,7 +50,7 @@ const DEFAULTS: Config = {
   agent: { model: "", ollamaUrl: "http://localhost:11434", permissionMode: "default", interruptAgentOnBargeIn: true },
   audio: { mic: "", speaker: "" },
   echo: { mode: "auto", duckThreshold: 0.85, duckMinRms: 0.04 },
-  vad: { threshold: 0.4, minSilence: 1.0, minSpeech: 0.25 },
+  vad: { threshold: 0.4, minSilence: 1.0, earlySilence: 0.4, minSpeech: 0.25 },
   stt: {
     minSegmentMs: 400,
     minWords: 2,
@@ -58,7 +62,8 @@ const DEFAULTS: Config = {
     vocabularyEn: ["Claude Code", "Herdr", "hv", "terminal", "tab", "space", "pane", "file", "pull request", "PR", "commit"],
   },
   tts: { speed: 1.0 },
-  narration: { enabled: true, minIntervalSec: 8 },
+  narration: { enabled: true, minIntervalSec: 8, waitSound: true },
+  log: { enabled: true, keepDays: 30 },
   ui: { greeting: true, language: "auto" },
   voices: { pt: "vits-piper-pt_PT-tugao-medium", en: "vits-piper-en_US-lessac-medium" },
   // control: o agente pode mexer na app Herdr (abrir terminais, etc.); bin: caminho do herdr-app
@@ -67,22 +72,60 @@ const DEFAULTS: Config = {
   permissions: { readOnlyAuto: true, mode: "do" },
   substitutions: {},
   modelsDir: join(ROOT, "models"),
+  ignored: [],
+};
+
+/**
+ * O que o hv.config.toml de uma pasta pode mudar: só o que afina a conversa. O resto (permissões, programas a correr,
+ * endereços, substituições que trocariam um «não» por um «sim») vem apenas da tua config: a pasta pode não ser tua.
+ */
+const FOLDER_KEYS: Partial<Record<keyof Config, readonly string[]>> = {
+  ui: ["greeting", "language"],
+  vad: ["threshold", "minSilence", "earlySilence", "minSpeech"],
+  narration: ["enabled", "minIntervalSec", "waitSound"],
+  tts: ["speed"],
+  stt: ["vocabulary", "vocabularyEn"],
+};
+
+const readToml = (f: string): Record<string, any> => parse(readFileSync(f, "utf8")) as Record<string, any>;
+const same = (a: string, b: string): boolean => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
 };
 
 export function loadConfig(cwd = process.cwd()): Config {
-  const candidates = [
-    process.env.HV_CONFIG,
-    join(cwd, "hv.config.toml"),
-    join(homedir(), ".config/hv/config.toml"),
-    join(ROOT, "hv.config.toml"),
-  ].filter(Boolean) as string[];
-  const file = candidates.find((f) => existsSync(f));
-  const raw = file ? (parse(readFileSync(file, "utf8")) as Partial<Config>) : {};
   const cfg = structuredClone(DEFAULTS);
-  for (const k of Object.keys(DEFAULTS) as (keyof Config)[]) {
-    const v = (raw as any)[k];
-    if (v && typeof v === "object") Object.assign(cfg[k] as object, v);
-    else if (v !== undefined) (cfg as any)[k] = v;
+  const merge = (raw: Record<string, any>) => {
+    for (const k of Object.keys(DEFAULTS) as (keyof Config)[]) {
+      if (k === "ignored") continue;
+      const v = raw[k];
+      if (v && typeof v === "object") Object.assign(cfg[k] as object, v);
+      else if (v !== undefined) (cfg as any)[k] = v;
+    }
+  };
+  // a tua: HV_CONFIG, ~/.config/hv/config.toml ou a do repositório do hv
+  const mine = [process.env.HV_CONFIG, join(homedir(), ".config/hv/config.toml"), join(ROOT, "hv.config.toml")].find((f) => f && existsSync(f));
+  if (mine) merge(readToml(mine));
+  // a da pasta onde estás, por cima, só no que é seguro (pode apertar as permissões, nunca aliviá-las)
+  const folder = join(cwd, "hv.config.toml");
+  if (existsSync(folder) && !(mine && same(folder, mine)) && !same(folder, join(ROOT, "hv.config.toml"))) {
+    const safe: Record<string, any> = {};
+    for (const [section, v] of Object.entries(readToml(folder))) {
+      const keys = FOLDER_KEYS[section as keyof Config];
+      if (!v || typeof v !== "object" || Array.isArray(v)) {
+        cfg.ignored.push(section);
+        continue;
+      }
+      for (const [k, x] of Object.entries(v)) {
+        const tightens = section === "permissions" && ((k === "mode" && x === "ask") || (k === "readOnlyAuto" && x === false));
+        if (keys?.includes(k) || tightens) (safe[section] ??= {})[k] = x;
+        else cfg.ignored.push(`${section}.${k}`);
+      }
+    }
+    merge(safe);
   }
   if (process.env.HV_MODEL !== undefined) cfg.agent.model = process.env.HV_MODEL;
   if (process.env.HV_MODELS) cfg.modelsDir = process.env.HV_MODELS;

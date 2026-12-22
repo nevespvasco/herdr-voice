@@ -1,4 +1,5 @@
 // Fase 0: TTS lê uma frase fixa; depois Mic → VAD → STT imprime o que disseres, com latências.
+import type { Lang } from "./i18n.js";
 import { Mic } from "./audio/mic.js";
 import { Speaker } from "./audio/speaker.js";
 import type { Config } from "./config.js";
@@ -7,16 +8,17 @@ import { sherpa } from "./voice/sherpa.js";
 import { Tts } from "./voice/tts.js";
 import { SAMPLE_RATE, Vad } from "./voice/vad.js";
 
-export async function spike(cfg: Config): Promise<void> {
+export async function spike(cfg: Config, lang: Lang = "pt"): Promise<void> {
+  const L = (pt: string, en: string) => (lang === "en" ? en : pt);
   let t = Date.now();
-  const [stt, tts] = await Promise.all([Stt.create(cfg.modelsDir), Tts.create(cfg.modelsDir, cfg.tts.speed)]);
-  console.log(`modelos carregados em ${Date.now() - t} ms`);
+  const [stt, tts] = await Promise.all([Stt.create(cfg.modelsDir), Tts.create(cfg.modelsDir, cfg.tts.speed, cfg.voices[lang], lang)]);
+  console.log(`${L("modelos carregados em", "models loaded in")} ${Date.now() - t} ms`);
 
   // round-trip sem microfone: TTS → resample 16 kHz → VAD → STT
-  const phrase = "Olá. Estou pronto para trabalhar contigo no projeto.";
+  const phrase = L("Olá. O mercado do peixe abre às oito.", "Hello. The fish market opens at eight.");
   t = Date.now();
   const a = await tts.synth(phrase);
-  console.log(`TTS ${Date.now() - t} ms para ${(a.samples.length / a.sampleRate).toFixed(2)} s de áudio`);
+  console.log(`TTS ${Date.now() - t} ms → ${(a.samples.length / a.sampleRate).toFixed(2)} s`);
   const pcm = new sherpa.LinearResampler(a.sampleRate, SAMPLE_RATE).resample(a.samples, true) as Float32Array;
   t = Date.now();
   const heard = await stt.transcribe(pcm);
@@ -43,6 +45,6 @@ export async function spike(cfg: Config): Promise<void> {
   mic.on("frame", (f: Float32Array) => vad.accept(f));
   mic.on("error", (e: Error) => console.error(e.message));
   mic.start();
-  console.log(`\nFala em português (pausa de ${cfg.vad.minSilence} s fecha a frase). Ctrl+C para sair.`);
-  console.log("A latência mostrada é desde que o VAD fecha a frase até ao texto.");
+  console.log(L(`\nFala (uma pausa de ${cfg.vad.minSilence} s fecha a frase). Ctrl+C para sair.`, `\nSpeak (a ${cfg.vad.minSilence} s pause ends the sentence). Ctrl+C to quit.`));
+  console.log(L("O tempo mostrado é desde que a frase fecha até ao texto.", "The time shown runs from the end of the sentence to the text."));
 }

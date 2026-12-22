@@ -55,17 +55,61 @@ export function resolveLangMode(cfg: Config, path: string | false = statePath())
   return { lang: s.language, auto: s.auto === true };
 }
 
+/** O idioma que ficou guardado, se ainda vale (a config não mudou desde então). */
+export function savedLanguage(cfg: Config, path: string | false = statePath()): Lang | undefined {
+  const s = path === false ? {} : load(path);
+  return s.cfgLanguage === cfg.ui.language ? s.language : undefined;
+}
+
 export const resolveLanguage = (cfg: Config, path: string | false = statePath()): Lang => resolveLangMode(cfg, path).lang;
 
 export function saveLanguage(cfg: Config, language: Lang, path: string | false = statePath(), auto = false): void {
+  patch(path, { language, auto, cfgLanguage: cfg.ui.language });
+}
+
+/** Muda só estas chaves; o resto do ficheiro fica como está. Sem permissão para escrever, valem só nesta sessão. */
+function patch(path: string | false, change: Record<string, unknown>): void {
   if (path === false) return;
   try {
     mkdirSync(dirname(path), { recursive: true });
-    const s = load(path);
-    writeFileSync(path, JSON.stringify({ language, auto, cfgLanguage: cfg.ui.language, ...(s.model !== undefined ? { model: s.model, cfgModel: s.cfgModel } : {}) }, null, 2) + "\n");
+    writeFileSync(path, JSON.stringify({ ...raw(path), ...change }, null, 2) + "\n");
   } catch {
-    /* sem permissão: o idioma vale só nesta sessão */
+    /* sem permissão */
   }
+}
+
+function raw(path: string | false): Record<string, any> {
+  if (path === false) return {};
+  try {
+    const j = JSON.parse(readFileSync(path, "utf8"));
+    return j && typeof j === "object" ? j : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Ritmo e volume da voz escolhidos a falar («mais devagar», «mais alto»), sobre o que a config diz. */
+export interface VoicePrefs {
+  rate: number;
+  volume: number;
+}
+const within = (x: unknown, min: number, max: number): number => (typeof x === "number" && x >= min && x <= max ? x : 1);
+export const RATE = { min: 0.7, max: 1.6, step: 0.15 };
+export const VOLUME = { min: 0.25, max: 2, step: 0.25 };
+export function loadVoice(path: string | false = statePath()): VoicePrefs {
+  const s = raw(path);
+  return { rate: within(s.rate, RATE.min, RATE.max), volume: within(s.volume, VOLUME.min, VOLUME.max) };
+}
+export const saveVoice = (v: VoicePrefs, path: string | false = statePath()): void => patch(path, { rate: v.rate, volume: v.volume });
+
+/** A última conversa do hv em cada pasta (para `hv --continue`), só as 50 mais recentes. */
+export function lastSession(cwd: string, path: string | false = statePath()): string | undefined {
+  const id = raw(path).sessions?.[cwd];
+  return typeof id === "string" && id ? id : undefined;
+}
+export function saveSession(cwd: string, id: string, path: string | false = statePath()): void {
+  const { [cwd]: _old, ...rest } = (raw(path).sessions ?? {}) as Record<string, string>;
+  patch(path, { sessions: Object.fromEntries([...Object.entries(rest), ...(id ? [[cwd, id]] : [])].slice(-50)) });
 }
 
 /** HV_MODEL > modelo guardado (se a config não mudou desde então) > config. */
@@ -76,17 +120,5 @@ export function resolveModel(cfg: Config, path: string | false = statePath()): s
 }
 
 export function saveModel(cfg: Config, model: string, path: string | false = statePath()): void {
-  if (path === false) return;
-  try {
-    mkdirSync(dirname(path), { recursive: true });
-    let raw: Record<string, unknown> = {};
-    try {
-      raw = JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      /* ficheiro novo */
-    }
-    writeFileSync(path, JSON.stringify({ ...raw, model, cfgModel: cfg.agent.model }, null, 2) + "\n");
-  } catch {
-    /* sem permissão: o modelo vale só nesta sessão */
-  }
+  patch(path, { model, cfgModel: cfg.agent.model });
 }

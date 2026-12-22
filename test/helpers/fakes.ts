@@ -144,19 +144,28 @@ export class FakeSpeaker extends EventEmitter implements SpeakerLike {
   realtime = false;
   /** Called when playback starts (to feed the audio back to the microphone, as echo). */
   onPlay?: (a: Audio, text: string) => void;
-  private queue: { audio: Promise<Audio>; text: string; epoch: number }[] = [];
+  volume = 1;
+  paused = false;
+  private current?: { replay?: boolean };
+  private queue: { audio: Promise<Audio>; text: string; epoch: number; replay?: boolean }[] = [];
   private running = false;
   private epoch = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private wake?: () => void;
 
   get busy(): boolean {
-    return this.running || this.queue.length > 0;
+    return !this.paused && (this.running || this.queue.length > 0);
   }
 
-  enqueue(audio: Promise<Audio>, text = ""): void {
-    this.queue.push({ audio, text, epoch: this.epoch });
-    if (!this.running) void this.loop();
+  get pending(): boolean {
+    return this.paused && this.queue.length > 0;
+  }
+
+  enqueue(audio: Promise<Audio>, text = "", next = false): void {
+    const item = { audio, text, epoch: this.epoch };
+    if (next) this.queue.splice(this.current && !this.paused ? 1 : 0, 0, item);
+    else this.queue.push(item);
+    if (!this.running && !this.paused) void this.loop();
   }
 
   beep(kind: EarconKind): void {
@@ -167,17 +176,37 @@ export class FakeSpeaker extends EventEmitter implements SpeakerLike {
     this.stops++;
     this.epoch++;
     this.queue = [];
+    this.paused = false;
+    this.silence();
+  }
+
+  private silence(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     this.wake?.();
   }
 
+  // same contract as the real Speaker (whose own test is in conversation.test.ts)
+  pause(): void {
+    if (this.paused) return;
+    this.paused = true;
+    if (this.current) this.current.replay = true;
+    this.silence();
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    if (!this.running && this.queue.length) void this.loop();
+  }
+
   private async loop(): Promise<void> {
     this.running = true;
-    while (this.queue.length) {
-      const it = this.queue.shift()!;
+    while (this.queue.length && !this.paused) {
+      const it = this.queue[0];
       const a = await it.audio;
-      if (it.epoch !== this.epoch) continue;
+      if (this.paused || this.queue[0] !== it) continue;
+      this.current = it;
       this.spoken.push(it.text);
       this.emit("start", it.text);
       this.onPlay?.(a, it.text);
@@ -187,9 +216,13 @@ export class FakeSpeaker extends EventEmitter implements SpeakerLike {
         this.timer = setTimeout(res, ms);
       });
       this.wake = undefined;
+      this.current = undefined;
+      if (it.epoch !== this.epoch) continue;
+      if (it.replay) it.replay = false;
+      else this.queue.splice(this.queue.indexOf(it), 1);
     }
     this.running = false;
-    this.emit("drained");
+    if (!this.paused) this.emit("drained");
   }
 }
 

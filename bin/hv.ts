@@ -1,27 +1,27 @@
 #!/usr/bin/env node
-// hv — conversa por voz com o Claude Code.
-//   hv [--cwd DIR] [--text] [--silent] [--no-ui] [--resume ID]
-//   hv ctl <voice|mute|stop|narrate|repeat|language [pt|en|auto]|direct [nome|off]|resume-tui|status|yes|no|say TEXTO>
-//   hv spike     teste de voz: TTS lê uma frase e o microfone transcreve o que disseres
-//   hv doctor    verifica modelos, PipeWire e herdr
-//   hv say "frase"  fala uma frase pela saída de áudio escolhida (para confirmares que ouves)
-//   hv models [--json]  os modelos que podes usar (Claude e os do Ollama que tens na máquina); escolhe-se em Settings > Look ou com hv ctl model NOME
-//   hv log [n]   mostra a sessão mais recente (ou a n-ésima): o que disseste, o que foi percebido, as perguntas e respostas
+// hv: talk to Claude Code out loud. `hv --help` lists everything (help() below).
+// Every message has both languages side by side: L("português", "English").
 import { existsSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../src/config.js";
-import { COMMANDS, send } from "../src/control/socket.js";
+import { watchApp } from "../src/app/alive.js";
+import { cliLang } from "../src/cli-lang.js";
+import { COMMANDS, NotRunning, send } from "../src/control/socket.js";
 import { UserError } from "../src/errors.js";
 import { problems } from "../src/preflight.js";
-import { resolveLanguage, resolveModel, saveModel } from "../src/state.js";
+import { lastSession, loadVoice, resolveLanguage, resolveModel, saveModel } from "../src/state.js";
 
 const argv = process.argv.slice(2);
+let ui: ReturnType<typeof cliLang> | undefined;
+const L = (pt: string, en: string): string => ((ui ??= cliLang()) === "en" ? en : pt);
+/** The app's keys use this to tell «not running» from any other failure. */
+const EXIT_NOT_RUNNING = 3;
 
 async function main() {
   const sub = argv[0];
   if (sub === "ctl") return ctl(argv.slice(1));
-  if (sub === "spike") return (await import("../src/spike.js")).spike(loadConfig());
+  if (sub === "spike") return (await import("../src/spike.js")).spike(loadConfig(), cliLang());
   if (sub === "doctor") return doctor();
   if (sub === "log") return showLog(argv.slice(1));
   if (sub === "say") return say(argv.slice(1).join(" "));
@@ -39,9 +39,12 @@ async function say(text: string) {
   const { Tts } = await import("../src/voice/tts.js");
   const out = new OutputWatcher(cfg.audio.speaker);
   const lang = resolveLanguage(cfg);
-  console.log(`Saída: ${out.current.desc} (${out.current.kind})${out.current.kind === "digital" ? " — atenção: é digital" : ""}`);
+  console.log(`${L("Saída", "Output")}: ${out.current.desc} (${out.current.kind})${out.current.kind === "digital" ? L(" — atenção: é digital", " (careful: digital)") : ""}`);
   const tts = await Tts.create(cfg.modelsDir, cfg.tts.speed, cfg.voices[lang], lang);
   const sp = new Speaker(() => out.target);
+  const prefs = loadVoice();
+  tts.rate = prefs.rate;
+  sp.volume = prefs.volume;
   const phrase = text.trim() || (lang === "en" ? "Testing the voice. Can you hear me?" : "A testar a voz. Consegues ouvir-me?");
   sp.enqueue(tts.synth(phrase), phrase);
   await new Promise((r) => sp.once("drained", r));
@@ -51,7 +54,7 @@ async function say(text: string) {
 async function ctl(args: string[]) {
   const [cmd, ...rest] = args;
   if (!cmd || !(COMMANDS as readonly string[]).includes(cmd)) {
-    console.error(`uso: hv ctl <${COMMANDS.join("|")}>`);
+    console.error(`${L("uso", "usage")}: hv ctl <${COMMANDS.join("|")}>`);
     process.exit(2);
   }
   try {
@@ -59,8 +62,15 @@ async function ctl(args: string[]) {
     console.log(r.msg);
     process.exit(r.ok ? 0 : 1);
   } catch (e) {
-    console.error((e as Error).message);
-    process.exit(1);
+    if (!(e instanceof NotRunning)) {
+      console.error((e as Error).message);
+      process.exit(1);
+    }
+    const pt = "O hv não está a correr. Abre um terminal e corre: hv";
+    const text = L(pt, "hv is not running. Open a terminal and run: hv");
+    // keys installed in the Herdr app before the exit code existed look for the Portuguese text to start hv
+    console.error(process.stderr.isTTY || text === pt ? text : `${text} (${pt})`);
+    process.exit(EXIT_NOT_RUNNING);
   }
 }
 
@@ -73,28 +83,31 @@ async function run() {
       silent: { type: "boolean", default: false },
       "no-ui": { type: "boolean", default: false },
       resume: { type: "string" },
+      continue: { type: "boolean", short: "c", default: false },
     },
   });
   const cwd = resolve(values.cwd ?? process.cwd());
   const cfg = loadConfig(cwd);
-  const bad = problems(cfg, { textMode: values.text!, silent: values.silent!, lang: resolveLanguage(cfg) });
+  const bad = problems(cfg, { textMode: values.text!, silent: values.silent!, lang: resolveLanguage(cfg), ui: cliLang(cfg) });
   if (bad.length) {
-    console.error("✖ O hv ainda não pode arrancar:");
-    for (const b of bad) console.error(`  • falta ${b.label}${b.fix ? ` → ${b.fix}` : ""}`);
-    console.error("  Depois corre: hv doctor");
+    console.error(L("✖ O hv ainda não pode arrancar:", "✖ hv cannot start yet:"));
+    for (const b of bad) console.error(`  • ${L("falta", "missing:")} ${b.label}${b.fix ? ` → ${b.fix}` : ""}`);
+    console.error(L("  Depois corre: hv doctor", "  Then run: hv doctor"));
     process.exit(1);
   }
   if (!values.text) {
     // falha cedo (antes de carregar os modelos) se já houver um hv a ouvir
     const other = await send("status").catch(() => undefined);
     if (other?.ok) {
-      console.error("✖ Já há um hv a correr. Duas instâncias a ouvir o mesmo microfone confundem-se.");
-      console.error("  Usa o outro, ou arranca uma à parte: HV_SOCK=/tmp/outro.sock hv");
+      console.error(L("✖ Já há um hv a correr. Duas instâncias a ouvir o mesmo microfone confundem-se.", "✖ hv is already running. Two instances listening to the same microphone get confused."));
+      console.error(L("  Usa o outro, ou arranca uma à parte: HV_SOCK=/tmp/outro.sock hv", "  Use that one, or start a separate one: HV_SOCK=/tmp/other.sock hv"));
       process.exit(1);
     }
   }
+  const resume = values.resume ?? (values.continue ? lastSession(cwd) : undefined);
+  if (values.continue && !resume) console.error(L("Ainda não há uma conversa nesta pasta: começo uma nova.", "There is no conversation in this folder yet: starting a new one."));
   const { Hv } = await import("../src/main.js");
-  const hv = new Hv({ cwd, cfg, textMode: values.text!, silent: values.silent!, resume: values.resume });
+  const hv = new Hv({ cwd, cfg, textMode: values.text!, silent: values.silent!, resume });
 
   let done = false;
   const quit = (code = 0) => {
@@ -109,8 +122,10 @@ async function run() {
 
   if (values["no-ui"] || !process.stdout.isTTY) {
     hv.background = !values.text;
+    // sem terminal nenhum: foi a app Herdr que o lançou em segundo plano, e fecha com ela
+    if (hv.background && !process.stdin.isTTY && !process.stdout.isTTY && !process.stderr.isTTY) watchApp(() => quit());
     hv.on("entry", (kind: string, text: string) => console.log(`[${kind}] ${text}`));
-    hv.fsm.onChange((to) => console.log(`[estado] ${to}`));
+    hv.fsm.onChange((to) => console.log(`[${L("estado", "state")}] ${to}`));
     if (values.text) {
       const rl = (await import("node:readline")).createInterface({ input: process.stdin });
       rl.on("line", (l) => hv.handleUtterance(l));
@@ -167,12 +182,12 @@ async function doctor() {
   {
     const { OutputWatcher } = await import("../src/audio/pipewire.js");
     const out = new OutputWatcher(cfg.audio.speaker).current;
-    ok(out.kind !== "digital", `Saída de áudio: ${out.desc} (${out.kind})${out.kind === "digital" ? ": saída digital, provavelmente sem nada ligado; liga os auscultadores ou usa audio.speaker" : ""}`);
+    ok(out.kind !== "digital", `${L("Saída de áudio", "Audio output")}: ${out.desc} (${out.kind})${out.kind === "digital" ? L(": saída digital, provavelmente sem nada ligado; liga os auscultadores ou usa audio.speaker", ": digital output, probably with nothing connected; connect headphones or set audio.speaker") : ""}`);
   }
   ok(existsSync(join(cfg.modelsDir, "silero_vad.onnx")), "Silero VAD");
   ok(existsSync(join(cfg.modelsDir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")), "Parakeet TDT v3");
-  ok(existsSync(join(cfg.modelsDir, cfg.voices.pt, "tokens.txt")), "Piper pt_PT tugão (voz em português)");
-  ok(existsSync(join(cfg.modelsDir, cfg.voices.en, "tokens.txt")), `Piper ${cfg.voices.en.replace(/^vits-piper-/, "")} (voz em inglês: só para "speak English")`);
+  ok(existsSync(join(cfg.modelsDir, cfg.voices.pt, "tokens.txt")), `Piper ${cfg.voices.pt.replace(/^vits-piper-/, "")} (${L("voz em português", "Portuguese voice")})`);
+  ok(existsSync(join(cfg.modelsDir, cfg.voices.en, "tokens.txt")), `Piper ${cfg.voices.en.replace(/^vits-piper-/, "")} (${L("voz em inglês", "English voice")})`);
   {
     const py = cfg.stt.python.replace(/^~/, process.env.HOME ?? "");
     const venv = existsSync(py);
@@ -188,24 +203,24 @@ async function doctor() {
       }
     }
     const w = cfg.stt.engine === "whisper";
-    ok(!w || (venv && model && (gpu || cfg.stt.device === "cpu")), `Whisper (reconhecimento melhor, ${cfg.stt.device}): ${w ? (venv ? (model ? (gpu ? "pronto" : "sem GPU visível") : `modelo ${cfg.stt.model} não está na cache`) : `falta o Python em ${cfg.stt.python}`) : "desligado (stt.engine = parakeet)"}`);
+    ok(!w || (venv && model && (gpu || cfg.stt.device === "cpu")), `Whisper (${L("reconhecimento melhor", "better recognition")}, ${cfg.stt.device}): ${w ? (venv ? (model ? (gpu ? L("pronto", "ready") : L("sem GPU visível", "no GPU found")) : L(`modelo ${cfg.stt.model} não está na cache`, `model ${cfg.stt.model} is not in the cache`)) : L(`falta o Python em ${cfg.stt.python}`, `no Python at ${cfg.stt.python}`)) : L("desligado (stt.engine = parakeet)", "off (stt.engine = parakeet)")}`);
   }
-  ok(has("hc"), "hc (herdr-core: escrever em terminais já abertos)");
-  ok(has("claude"), "Claude Code (login partilhado com o Agent SDK)");
+  ok(has("hc"), L("hc (herdr-core: escrever em terminais já abertos)", "hc (herdr-core: type into terminals that are already open)"));
+  ok(has("claude"), L("Claude Code (login partilhado com o Agent SDK)", "Claude Code (login shared with the Agent SDK)"));
   const { findHerdrApp } = await import("../src/app/tools.js");
   const appBin = findHerdrApp(cfg.app.bin);
-  ok(appBin.includes("/") ? existsSync(appBin) : has(appBin), `herdr-app (o agente abre terminais por ti): ${appBin}`);
+  ok(appBin.includes("/") ? existsSync(appBin) : has(appBin), `herdr-app (${L("o agente abre terminais por ti", "the agent opens terminals for you")}): ${appBin}`);
   const { findEchoCancelSource, defaultNode } = await import("../src/audio/devices.js");
   const aec = findEchoCancelSource();
   const mic = cfg.audio.mic || defaultNode("source");
-  ok(!!mic, `microfone: ${mic || "nenhum"}${cfg.audio.mic ? " (config)" : " (defeito do sistema)"}`);
-  ok(!!aec, aec ? `echo-cancel: ${aec}` : "sem fonte echo-cancel (usa headphones ou vê o README)");
+  ok(!!mic, `${L("microfone", "microphone")}: ${mic || L("nenhum", "none")}${cfg.audio.mic ? " (config)" : L(" (defeito do sistema)", " (system default)")}`);
+  ok(!!aec, aec ? `echo-cancel: ${aec}` : L("sem fonte echo-cancel (usa headphones ou vê docs/reference.md)", "no echo-cancel source (use headphones or see docs/reference.md)"));
   const where = process.env.HERDR_ENV === "1"
-    ? `herdr (consola), pane ${process.env.HERDR_PANE_ID}`
+    ? `herdr (${L("consola", "console")}), pane ${process.env.HERDR_PANE_ID}`
     : process.env.HC_TERMINAL_ID
-      ? `app Herdr, terminal ${process.env.HC_TERMINAL_ID} (estado por OSC 7501)`
+      ? L(`app Herdr, terminal ${process.env.HC_TERMINAL_ID} (estado por OSC 7501)`, `Herdr app, terminal ${process.env.HC_TERMINAL_ID} (state through OSC 7501)`)
       : "";
-  ok(!!where, where || "fora do herdr (funciona igual, sem estado no sidebar)");
+  ok(!!where, where || L("fora do herdr (funciona igual, sem estado no sidebar)", "outside herdr (works the same, without state in the sidebar)"));
 }
 
 async function showLog(args: string[]) {
@@ -213,11 +228,11 @@ async function showLog(args: string[]) {
   const n = Math.max(1, Number(args[0]) || 1);
   const s = readSession(logDir(), n);
   if (!s) {
-    console.log(`Ainda não há sessões gravadas em ${logDir()}.`);
+    console.log(L(`Ainda não há sessões gravadas em ${logDir()}.`, `No sessions recorded yet in ${logDir()}.`));
     return;
   }
   console.log(`# ${s.file}\n`);
-  for (const r of s.rows) console.log(formatRow(r));
+  for (const r of s.rows) console.log(formatRow(r, cliLang()));
 }
 
 async function models(args: string[]) {
@@ -229,20 +244,20 @@ async function models(args: string[]) {
     return;
   }
   const cur = resolveModel(cfg);
-  console.log(`Modelo atual: ${cur || "(o do teu Claude Code)"}\n`);
+  console.log(`${L("Modelo atual", "Current model")}: ${cur || L("(o do teu Claude Code)", "(your Claude Code default)")}\n`);
   for (const m of all) {
     const mark = m.value === cur ? "●" : " ";
-    const note = m.kind === "claude" ? "nuvem" : `local, ${m.gb ?? "?"} GB${m.tools === false ? ", sem ferramentas (não serve)" : ""}`;
+    const note = m.kind === "claude" ? L("nuvem", "cloud") : `local, ${m.gb ?? "?"} GB${m.tools === false ? L(", sem ferramentas (não serve)", ", no tool support (will not work)") : ""}`;
     console.log(` ${mark} ${m.value.padEnd(28)} ${note}`);
   }
-  if (!all.some((m) => m.kind === "local")) console.log("\n  (nenhum modelo local: arranca o Ollama e faz «ollama pull mistral», por exemplo)");
-  console.log("\nMuda em Settings > Look (hv: modelo), com `hv ctl model NOME`, ou em hv.config.toml ([agent] model).");
+  if (!all.some((m) => m.kind === "local")) console.log(L("\n  (nenhum modelo local: arranca o Ollama e faz «ollama pull mistral», por exemplo)", "\n  (no local models: start Ollama and run `ollama pull mistral`, for example)"));
+  console.log(L("\nMuda em Settings > Look (hv: modelo), com `hv model NOME`, ou em hv.config.toml ([agent] model).", "\nChange it in Settings > Look, with `hv model NAME`, or in hv.config.toml ([agent] model)."));
 }
 
 /** `hv model NOME`: troca o modelo do hv que está a correr; sem hv a correr, fica guardado para o próximo arranque. */
 async function model(name: string) {
   const cfg = loadConfig();
-  if (!name.trim()) return void console.log(`Modelo: ${resolveModel(cfg) || "(o do teu Claude Code)"}. Escolhe com hv model NOME (hv models lista-os).`);
+  if (!name.trim()) return void console.log(L(`Modelo: ${resolveModel(cfg) || "(o do teu Claude Code)"}. Escolhe com hv model NOME (hv models lista-os).`, `Model: ${resolveModel(cfg) || "(your Claude Code default)"}. Choose with hv model NAME (hv models lists them).`));
   const r = await send("model", name.trim()).catch(() => undefined);
   if (r?.ok) return void console.log(r.msg);
   if (r && !r.ok) {
@@ -250,11 +265,11 @@ async function model(name: string) {
     process.exit(1);
   }
   if (!(await import("../src/models.js")).validModel(name.trim())) {
-    console.error(`Não conheço o modelo «${name.trim().slice(0, 40)}». Usa sonnet, opus, haiku ou ollama:NOME (hv models lista os teus).`);
+    console.error(L(`Não conheço o modelo «${name.trim().slice(0, 40)}». Usa sonnet, opus, haiku ou ollama:NOME (hv models lista os teus).`, `I don't know the model "${name.trim().slice(0, 40)}". Use sonnet, opus, haiku or ollama:NAME (hv models lists yours).`));
     process.exit(1);
   }
   saveModel(cfg, name.trim());
-  console.log(`Modelo guardado: ${name.trim()} (o hv usa-o quando arrancar).`);
+  console.log(L(`Modelo guardado: ${name.trim()} (o hv usa-o quando arrancar).`, `Model saved: ${name.trim()} (hv will use it when it starts).`));
 }
 
 async function mics() {
@@ -262,34 +277,40 @@ async function mics() {
   const cfg = loadConfig();
   const def = { source: defaultNode("source"), sink: defaultNode("sink") };
   for (const kind of ["source", "sink"] as const) {
-    console.log(kind === "source" ? "\nMicrofones (audio.mic):" : "\nSaídas (audio.speaker):");
+    console.log(kind === "source" ? L("\nMicrofones (audio.mic):", "\nMicrophones (audio.mic):") : L("\nSaídas (audio.speaker):", "\nOutputs (audio.speaker):"));
     for (const n of listAudioNodes().filter((x) => x.kind === kind)) {
       const used = (kind === "source" ? cfg.audio.mic : cfg.audio.speaker) || def[kind];
       console.log(`  ${n.name === used ? "▶" : " "} ${n.description}\n      ${n.name}`);
     }
   }
-  console.log("\n▶ = o que o hv usa. Para mudar, põe o nome em hv.config.toml ([audio] mic / speaker).");
+  console.log(L("\n▶ = o que o hv usa. Para mudar, põe o nome em hv.config.toml ([audio] mic / speaker).", "\n▶ = what hv uses. To change it, put the name in hv.config.toml ([audio] mic / speaker)."));
 }
 
 function help() {
-  console.log(`hv — conversa por voz com o Claude Code
-
-  hv                     arranca no diretório atual (UI no terminal)
-  hv --cwd DIR           trabalha noutro projeto
-  hv --text              sem microfone: escreves em vez de falar
-  hv --silent            sem voz (só transcrição)
-  hv --no-ui             registo simples em vez da UI
-  hv --resume ID         retoma uma sessão do Claude Code
-  hv ctl <cmd>           ${COMMANDS.join(" | ")}
-                         (voice liga/desliga a conversa: é o "clicar para falar";
-                          language [pt|en|auto] muda a língua falada e percebida; direct [nome|off] fala direto com um terminal)
-  hv spike               teste de voz (fase 0)
-  hv say "frase"         fala pela saída escolhida (diz qual é)
-  hv doctor              verifica dependências
-  hv log [n]             a sessão mais recente (ou a n-ésima): o que foi ouvido, perguntas e respostas
-  hv mics                lista microfones e saídas
-
-  HV_DEBUG=1 mostra latências (STT, 1.ª frase, barge-in).`);
+  const rows: [string, string, string][] = [
+    ["hv", "arranca no diretório atual", "start in the current folder"],
+    ["hv --continue, -c", "continua a última conversa desta pasta", "continue the last conversation in this folder"],
+    ["hv --resume ID", "retoma uma sessão do Claude Code", "resume a Claude Code session"],
+    ["hv --cwd DIR", "trabalha noutro projeto", "work in another project"],
+    ["hv --text", "sem microfone: escreves em vez de falar", "no microphone: type instead of talking"],
+    ["hv --silent", "sem voz (só transcrição)", "no voice (text only)"],
+    ["hv --no-ui", "registo simples em vez da interface", "plain log instead of the interface"],
+    ["", "", ""],
+    ["hv doctor", "verifica modelos, áudio e GPU", "check models, audio and GPU"],
+    ["hv say \"...\"", "fala uma frase, para testares a saída", "speak a phrase, to test the output"],
+    ["hv mics", "lista microfones e saídas", "list microphones and outputs"],
+    ["hv models", "os modelos que podes usar", "the models you can use"],
+    ["hv model NAME", "escolhe o modelo", "choose the model"],
+    ["hv log [n]", "a sessão mais recente, ou a n-ésima", "the latest session, or the n-th"],
+    ["hv spike", "teste de voz: fala e transcreve", "voice test: speaks and transcribes"],
+    ["", "", ""],
+    ["hv ctl <cmd>", "comanda o hv que está a correr:", "control the hv that is running:"],
+  ];
+  console.log(`${L("hv — conversa por voz com o Claude Code", "hv: talk to Claude Code out loud")}\n`);
+  for (const [cmd, pt, en] of rows) console.log(cmd ? `  ${cmd.padEnd(20)} ${L(pt, en)}` : "");
+  console.log(`    ${COMMANDS.join(" | ")}`);
+  console.log(L("    language [pt|en|auto] · allow [ask|do|auto|off] · speed [+|-] · volume [+|-] · direct [nome|off]", "    language [pt|en|auto] · allow [ask|do|auto|off] · speed [+|-] · volume [+|-] · direct [name|off]"));
+  console.log(L("\n  HV_LANG=pt|en escolhe a língua. HV_DEBUG=1 mostra latências.", "\n  HV_LANG=pt|en chooses the language. HV_DEBUG=1 shows timings."));
 }
 
 main().catch((e) => {

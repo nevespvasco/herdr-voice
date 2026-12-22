@@ -5,6 +5,8 @@ import { join } from "node:path";
 import type { Config } from "./config.js";
 import type { Lang } from "./i18n.js";
 
+const pick = (l: Lang | undefined) => (pt: string, en: string) => (l === "en" ? en : pt);
+
 export interface Check {
   ok: boolean;
   label: string;
@@ -12,6 +14,7 @@ export interface Check {
   /** Sem isto o hv não arranca. */
   critical?: boolean;
 }
+// `lang`: a voz que vai ser usada; `ui`: em que língua se escrevem as mensagens
 
 export function hasCmd(c: string): boolean {
   try {
@@ -22,14 +25,15 @@ export function hasCmd(c: string): boolean {
   }
 }
 
-export function modelChecks(cfg: Config, o: { textMode: boolean; silent: boolean; lang?: Lang }): Check[] {
-  const fix = "Corre: npm run models";
+export function modelChecks(cfg: Config, o: { textMode: boolean; silent: boolean; lang?: Lang; ui?: Lang }): Check[] {
+  const L = pick(o.ui);
+  const fix = L("Corre: npm run models", "Run: npm run models");
   const out: Check[] = [];
   if (!o.textMode) {
     out.push({ ok: existsSync(join(cfg.modelsDir, "silero_vad.onnx")), label: "Silero VAD", fix, critical: true });
     out.push({
       ok: existsSync(join(cfg.modelsDir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "encoder.int8.onnx")),
-      label: "Parakeet TDT v3 (reconhecimento)",
+      label: L("Parakeet TDT v3 (reconhecimento)", "Parakeet TDT v3 (speech recognition)"),
       fix,
       critical: true,
     });
@@ -39,7 +43,7 @@ export function modelChecks(cfg: Config, o: { textMode: boolean; silent: boolean
     const voice = cfg.voices[lang];
     out.push({
       ok: existsSync(join(cfg.modelsDir, voice, "tokens.txt")),
-      label: lang === "pt" ? "Piper pt_PT tugão (voz)" : `Piper ${voice.replace(/^vits-piper-/, "")} (voz em inglês)`,
+      label: `Piper ${voice.replace(/^vits-piper-/, "")} (${lang === "pt" ? L("voz em português", "Portuguese voice") : L("voz em inglês", "English voice")})`,
       fix,
       critical: true,
     });
@@ -47,14 +51,15 @@ export function modelChecks(cfg: Config, o: { textMode: boolean; silent: boolean
   return out;
 }
 
-export function audioChecks(o: { textMode: boolean; silent: boolean }): Check[] {
-  const fix = "Instala o PipeWire (pipewire-utils): fornece pw-record e pw-play";
+export function audioChecks(o: { textMode: boolean; silent: boolean; ui?: Lang }): Check[] {
+  const L = pick(o.ui);
+  const fix = L("Instala o PipeWire (pipewire-utils): fornece pw-record e pw-play", "Install PipeWire (pipewire-utils): it provides pw-record and pw-play");
   const out: Check[] = [];
-  if (!o.textMode) out.push({ ok: hasCmd("pw-record"), label: "pw-record (microfone)", fix, critical: true });
-  if (!o.silent) out.push({ ok: hasCmd("pw-play"), label: "pw-play (altifalante)", fix, critical: true });
+  if (!o.textMode) out.push({ ok: hasCmd("pw-record"), label: L("pw-record (microfone)", "pw-record (microphone)"), fix, critical: true });
+  if (!o.silent) out.push({ ok: hasCmd("pw-play"), label: L("pw-play (altifalante)", "pw-play (speaker)"), fix, critical: true });
   return out;
 }
 
-export function problems(cfg: Config, o: { textMode: boolean; silent: boolean; lang?: Lang }): Check[] {
+export function problems(cfg: Config, o: { textMode: boolean; silent: boolean; lang?: Lang; ui?: Lang }): Check[] {
   return [...audioChecks(o), ...modelChecks(cfg, o)].filter((c) => !c.ok && c.critical);
 }

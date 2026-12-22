@@ -1,4 +1,6 @@
-# Configuração do hv. Procura-se em ./hv.config.toml e depois em ~/.config/hv/config.toml.
+# Configuração do hv: usa-se HV_CONFIG, ou ~/.config/hv/config.toml, ou este ficheiro (o primeiro que existir).
+# Um hv.config.toml na pasta onde arrancas o hv só pode afinar a conversa ([ui], [vad], [narration], [tts], vocabulário) ou apertar
+# as permissões; o resto é ignorado, com um aviso.
 
 [agent]
 model = "sonnet"                 # "" = o modelo por defeito do teu Claude Code; "opus", "haiku"; ou um modelo local do Ollama: "ollama:mistral" (hv models mostra o que tens; também em Settings > Look)
@@ -21,7 +23,8 @@ duckMinRms = 0.03
 
 [vad]
 threshold = 0.4                  # mais baixo apanha voz mais baixa (0.5 = mais rigoroso)
-minSilence = 1.0                 # segundos de pausa que fecham a frase (hesitações como "uh…" não a cortam; 0.6 = mais rápido, corta mais)
+minSilence = 1.0                 # segundos de pausa que fecham sempre a frase (hesitações como "uh…" não a cortam)
+earlySilence = 0.4               # a esta pausa já transcreve; se a frase parece completa segue logo, sem esperar por minSilence (0 = desligado)
 minSpeech = 0.25
 
 [stt]
@@ -40,6 +43,11 @@ speed = 1.0
 [narration]
 enabled = true
 minIntervalSec = 8
+waitSound = true                 # um toque baixo de vez em quando se estiver muito tempo a trabalhar calado
+
+[log]
+enabled = true                   # guarda o texto das conversas em ~/.local/state/hv/sessions (nunca o áudio)
+keepDays = 30                    # apaga os registos mais antigos do que isto (0 = guarda para sempre)
 
 [ui]
 greeting = true                  # diz "Estou a ouvir." ao arrancar
@@ -54,7 +62,7 @@ control = true                   # o agente pode abrir terminais/agentes na app 
 bin = ""                         # caminho do herdr-app ("" = o do PATH ou ~/.local/bin; também HV_HERDR_APP)
 
 [permissions]
-mode = "do"                      # "do": faz o que dizes, só pergunta o irreversível (rm -r, sudo, git push --force, enviar mensagens, fechar a app…) ou se tiver dúvidas; "ask": pergunta tudo o que é importante (comandos, escrever, apagar, fechar…); "auto": nunca pergunta. Troca-se a meio: «não me perguntes nada» / «volta a perguntar», tecla a, hv ctl allow auto|ask (HV_PERMISSIONS)
+mode = "do"                      # "do": faz o que dizes, só pergunta o irreversível ou o que sai da máquina (rm -r, find -delete, sudo, git push --force, npm publish, ler segredos, enviar mensagens, fechar a app…) ou se tiver dúvidas; "ask": pergunta tudo o que é importante (comandos, escrever, apagar, fechar…); "auto": nunca pergunta. Troca-se a meio: «não me perguntes nada» / «volta a perguntar», tecla a, hv ctl allow auto|ask (HV_PERMISSIONS)
 readOnlyAuto = true              # ler (Read, ls, find, git status…) não pergunta; escrever, apagar e o resto perguntam sempre
 
 # Correções de termos técnicos mal transcritos

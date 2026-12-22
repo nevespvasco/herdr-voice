@@ -3,7 +3,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server } from "node:net";
 import { join } from "node:path";
 
-export const COMMANDS = ["voice", "mute", "stop", "narrate", "repeat", "language", "direct", "resume-tui", "status", "yes", "no", "say", "allow", "quit", "model"] as const;
+export const COMMANDS = ["voice", "mute", "stop", "narrate", "repeat", "language", "direct", "resume-tui", "status", "yes", "no", "say", "allow", "quit", "model", "new", "speed", "volume"] as const;
 export type Command = (typeof COMMANDS)[number];
 
 export function socketPath(): string {
@@ -56,6 +56,9 @@ export function serve(handler: Handler, path = socketPath()): Promise<Server> {
   });
 }
 
+/** Ninguém responde no socket: o hv não está a correr. */
+export class NotRunning extends Error {}
+
 export function send(cmd: string, arg = "", path = socketPath()): Promise<{ ok: boolean; msg: string }> {
   return new Promise((resolve, reject) => {
     const c = createConnection(path);
@@ -71,11 +74,9 @@ export function send(cmd: string, arg = "", path = socketPath()): Promise<{ ok: 
     });
     c.on("error", (e: NodeJS.ErrnoException) =>
       reject(
-        new Error(
-          e.code === "ECONNREFUSED" || e.code === "ENOENT"
-            ? "O hv não está a correr. Abre um terminal e corre: hv"
-            : `Não consegui falar com o hv (${e.message})`,
-        ),
+        e.code === "ECONNREFUSED" || e.code === "ENOENT"
+          ? new NotRunning("O hv não está a correr. Abre um terminal e corre: hv")
+          : new Error(`Não consegui falar com o hv (${e.message})`),
       ),
     );
   });

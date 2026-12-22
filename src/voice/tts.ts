@@ -5,6 +5,8 @@ import { sherpa, type Audio } from "./sherpa.js";
 /** Piper pt_PT (tugão), via sherpa-onnx. As sínteses correm em série, fora da thread principal. */
 export class Tts {
   private chain: Promise<unknown> = Promise.resolve();
+  /** «mais devagar», «mais rápido»: multiplica a velocidade da config. */
+  rate = 1;
 
   private constructor(
     private tts: any,
@@ -22,7 +24,7 @@ export class Tts {
           tokens: join(d, "tokens.txt"),
           dataDir: join(d, "espeak-ng-data"),
         },
-        numThreads: 2,
+        numThreads: 4, // uma frase comprida: 377 ms com 2, 263 com 4; com 8 quase não melhora
         provider: "cpu",
         debug: false,
       },
@@ -37,7 +39,7 @@ export class Tts {
 
   synth(text: string): Promise<Audio> {
     const job = this.chain.then(async () => {
-      const a = await this.tts.generateAsync({ text: forSpeech(text, this.lang), sid: 0, speed: this.speed });
+      const a = await this.tts.generateAsync({ text: forSpeech(text, this.lang), sid: 0, speed: this.speed * this.rate });
       return { samples: a.samples as Float32Array, sampleRate: a.sampleRate as number };
     });
     this.chain = job.catch(() => undefined);

@@ -15,7 +15,7 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   delete e.HC_TERMINAL_ID;
   delete e.HERDR_ENV;
   delete e.HV_SOCK;
-  delete e.HV_LANG;
+  e.HV_LANG = "pt"; // the terminal messages follow the language
   // never the saved language or the real Herdr app
   e.HV_STATE = join(tmpdir(), `hv-cli-state-${process.pid}.json`);
   e.HV_LOG_DIR = join(tmpdir(), `hv-cli-log-${process.pid}`);
@@ -27,11 +27,11 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
 const run = (args: string[], extra: Record<string, string> = {}) =>
   spawnSync(HV[0], [HV[1], ...args], { env: env(extra), encoding: "utf8", timeout: 20000 });
 
-test("ctl with no hv running: clear message and exit code 1", () => {
+test("ctl with no hv running: clear message and exit code 3", () => {
   const d = mkdtempSync(join(tmpdir(), "hv-cli-"));
   try {
     const r = run(["ctl", "voice"], { HV_SOCK: join(d, "x.sock") });
-    assert.equal(r.status, 1);
+    assert.equal(r.status, 3);
     assert.match(r.stderr, /não está a correr/);
   } finally {
     rmSync(d, { recursive: true, force: true });

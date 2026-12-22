@@ -103,8 +103,8 @@ test("barge-in: speaking loudly over it silences the voice in under 300 ms and t
     const user = await phrase("Espera, procura antes um voo mais barato", { lead: 0.1 });
     const started = Date.now();
     let stoppedAt = 0;
-    const orig = r.speaker.stop.bind(r.speaker);
-    r.speaker.stop = () => {
+    const orig = r.speaker.pause.bind(r.speaker);
+    r.speaker.pause = () => {
       if (!stoppedAt && r.speaker.busy) stoppedAt = Date.now();
       orig();
     };
@@ -112,9 +112,9 @@ test("barge-in: speaking loudly over it silences the voice in under 300 ms and t
     await waitFor(() => stoppedAt > 0, 3000, "voice stopped");
     const onset = stoppedAt - started - 100; // 100 ms of leading silence
     assert.ok(stoppedAt - started < 800, `took ${stoppedAt - started} ms to go quiet (includes the start of the phrase)`);
-    assert.ok(r.speaker.stops > stopsBefore);
     void onset;
     await waitFor(() => r.agent.sent.length === 2, 6000, "new request arriving");
+    assert.ok(r.speaker.stops > stopsBefore, "the old reply is thrown away once the new request is heard");
     assert.match(norm(r.agent.sent[1]), /espera|voo mais barato/);
     assert.equal(r.agent.interrupts, 1, "the agent is interrupted once, when the phrase closes");
   } finally {

@@ -103,9 +103,12 @@ def main():
                 text, nsp, lp = run(lang)
             elif len(audio) < 16000 * 2.0:
                 # frase curta: a deteção de língua engana-se ("Para." → inglês). Transcreve nas duas e fica
-                # com a mais confiante, com uma ligeira preferência pela língua atual
+                # com a mais confiante, com uma ligeira preferência pela língua atual. Se a atual já sai confiante,
+                # a outra nunca lhe ganhava (o máximo de avg_logprob é 0): poupa-se essa passagem
                 best = None
-                for l in LANGS:
+                for l in sorted(LANGS, key=lambda x: x != prefer):
+                    if best is not None and best[0] >= 0.0:
+                        break
                     text, nsp, lp = run(l)
                     score = lp + (0.4 if l == prefer else 0.0)
                     if best is None or score > best[0]:

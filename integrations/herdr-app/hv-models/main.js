@@ -5,6 +5,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, notify, theme, props, closeOverlay, checking } from "herdr";
 
 const HV = "__HV__";
+const L = (pt, en) => ("__UI__" === "pt" ? pt : en);
 
 export default class HvModels extends View {
   init(_props, cx) {
@@ -13,7 +14,7 @@ export default class HvModels extends View {
     this.models = null; // [{value,label,kind,gb}]
     this.current = "";
     this.error = "";
-    this.input = InputState.new({ placeholder: "Procurar um modelo…" });
+    this.input = InputState.new({ placeholder: L("Procurar um modelo…", "Search for a model…") });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
       this.at = 0;
@@ -65,7 +66,7 @@ export default class HvModels extends View {
     this.close();
     exec(HV, ["model", m.value], { timeout: 8000 }).then((r) => {
       const out = (r.stdout || r.stderr || "").trim();
-      notify({ title: "hv: modelo", body: out || m.label, level: r.code === 0 ? "info" : "error" });
+      notify({ title: L("hv: modelo", "hv: model"), body: out || m.label, level: r.code === 0 ? "info" : "error" });
     });
   }
 
@@ -73,7 +74,7 @@ export default class HvModels extends View {
     const t = theme();
     const rows = this.rows();
     if (this.at >= rows.length) this.at = Math.max(0, rows.length - 1);
-    const note = (m) => (m.kind === "local" ? `na tua máquina${m.gb ? ` · ${m.gb} GB` : ""}` : "nuvem · Claude");
+    const note = (m) => (m.kind === "local" ? `${L("na tua máquina", "on your machine")}${m.gb ? ` · ${m.gb} GB` : ""}` : L("nuvem · Claude", "cloud · Claude"));
 
     const row = (m, i) =>
       h_flex()
@@ -94,7 +95,7 @@ export default class HvModels extends View {
             .flex_1()
             .min_w(0)
             .child(div().truncate().text_color(t.foreground).font_semibold().child(m.label))
-            .child(div().truncate().text_size(11).text_color(t.dim).child(m.custom ? "usar este nome" : note(m))),
+            .child(div().truncate().text_size(11).text_color(t.dim).child(m.custom ? L("usar este nome", "use this name") : note(m))),
         );
 
     return v_flex()
@@ -119,7 +120,7 @@ export default class HvModels extends View {
       .child(
         h_flex()
           .items_center()
-          .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Modelo do hv"))
+          .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child(L("Modelo do hv", "hv model")))
           .child(div().id("hvm-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")),
       )
       .child(
@@ -133,10 +134,10 @@ export default class HvModels extends View {
           .overflow_hidden()
           .children(
             this.models === null
-              ? [div().px(14).py(8).text_color(t.dim).child("A procurar os modelos…")]
+              ? [div().px(14).py(8).text_color(t.dim).child(L("A procurar os modelos…", "Looking for models…"))]
               : rows.length
                 ? rows.map(row)
-                : [div().px(14).py(8).text_color(t.dim).child(this.error ? `Erro: ${this.error}` : "Nenhum modelo com esse nome. Para um local, escreve ollama:NOME.")],
+                : [div().px(14).py(8).text_color(t.dim).child(this.error ? `${L("Erro", "Error")}: ${this.error}` : L("Nenhum modelo com esse nome. Para um local, escreve ollama:NOME.", "No model with that name. For a local one, type ollama:NAME."))],
           ),
       );
   }

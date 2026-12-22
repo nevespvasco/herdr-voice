@@ -497,7 +497,11 @@ test("installer: adds the hv options to the layout and hv to the programs, witho
   const mk = JSON.parse(readFileSync(join(home, "layouts", "main.json"), "utf8"));
   mk.children[0].children = [{ id: "tabs-bar", type: "row", size: { px: 46 }, children: [{ id: "hv-model", type: "block", size: { px: 160 }, content: { mod: "hv-model-select" } }, { id: "tabs", type: "block", size: { weight: 1 }, content: { mod: "sheet-tabs" } }] }];
   writeFileSync(join(home, "layouts", "main-hv.json"), JSON.stringify(mk));
-  const run = () => execFileSync("bash", ["scripts/install-herdr-app.sh"], { env: { ...process.env, HERDR_APP_HOME: home }, encoding: "utf8", timeout: 60000 });
+  // fake programs: the installer closes and opens the button through herdr-app, and that must never reach the real app
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  for (const f of ["herdr-app", "hv"]) writeFileSync(join(home, ".local", "bin", f), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const env = { ...process.env, HOME: home, PATH: `${join(home, ".local", "bin")}:${process.env.PATH}`, HERDR_APP_HOME: home, HV_LANG: "pt" };
+  const run = () => execFileSync("bash", ["scripts/install-herdr-app.sh"], { env, encoding: "utf8", timeout: 60000 });
   run();
   run();
   const shippedBefore = readFileSync(join(home, "layouts", "main.json"), "utf8");

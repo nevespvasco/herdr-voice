@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { ROOT } from "../config.js";
-import type { Heard, SttLike } from "../audio/types.js";
+import type { Heard, SttHints, SttLike } from "../audio/types.js";
 
 export interface WhisperOptions {
   /** Python do venv com faster-whisper (aceita ~). */
@@ -30,6 +30,9 @@ const expand = (p: string) => (p.startsWith("~/") ? join(homedir(), p.slice(2)) 
 /** Frases que o Whisper inventa em silêncio ou ruído (só contam quando ele próprio duvida). */
 const HALLUCINATION =
   /^(obrigad[oa]( por assistir)?|muito obrigad[oa]|tchau|thanks? for watching|thank you( for watching)?|you|bye|legendas?.*|subtitles?.*|sous-titres.*|amara\.org.*|\.+|♪.*)[.!\s]*$/i;
+
+/** Com uma pergunta à espera, o que se espera ouvir (sem isto «Sim, pode.» saía «Simples.»). */
+const ANSWERS = { pt: "Sim. Não. Sim, pode. Sempre. Nunca. Cancela isso. Espera.", en: "Yes. No. Yes, go ahead. Always. Never. Cancel that. Wait." };
 
 /** Decide se o que o Whisper devolveu é fala a sério. `nsp` = probabilidade de não ser fala, `lp` = confiança. */
 export function trustworthy(text: string, nsp: number, lp: number): boolean {
@@ -122,12 +125,15 @@ export class WhisperStt implements SttLike {
     }
   }
 
-  private promptFor(): string {
+  private promptFor(answer: boolean): string {
+    if (answer) return this.o.prefer?.() === "en" ? ANSWERS.en : ANSWERS.pt;
     const en = this.o.prefer?.() === "en" && this.o.vocabularyEn?.length;
-    return (en ? this.o.vocabularyEn! : this.o.vocabulary).join(", ");
+    // o ponto final ensina-o a pontuar: é assim que se sabe que uma frase acabou (e a confiança sobe)
+    const words = (en ? this.o.vocabularyEn! : this.o.vocabulary).join(", ");
+    return words && `${words}.`;
   }
 
-  private request(pcm: Float32Array): Promise<any> {
+  private request(pcm: Float32Array, answer: boolean): Promise<any> {
     const child = this.child;
     if (!child || child.killed || !child.stdin.writable) return Promise.reject(new Error("o Whisper não está a correr"));
     const id = this.nextId++;
@@ -139,14 +145,14 @@ export class WhisperStt implements SttLike {
         reject(new Error("o Whisper demorou demais"));
       }, (this.o.timeoutSec ?? 20) * 1000);
       this.pending.set(id, { resolve, reject, timer });
-      child.stdin.write(JSON.stringify({ id, audio, lang: null, prefer: this.o.prefer?.() ?? "pt", prompt: this.promptFor() }) + "\n");
+      child.stdin.write(JSON.stringify({ id, audio, lang: null, prefer: this.o.prefer?.() ?? "pt", prompt: this.promptFor(answer) }) + "\n");
     });
   }
 
-  async transcribe(pcm: Float32Array): Promise<Heard> {
+  async transcribe(pcm: Float32Array, { answer = false }: SttHints = {}): Promise<Heard> {
     const run = async (): Promise<Heard> => {
       try {
-        return this.parse(await this.request(pcm));
+        return this.parse(await this.request(pcm, answer), answer);
       } catch (e) {
         // um processo morto reinicia-se uma vez; à segunda dá-se por perdido
         if (this.restarts >= 1) {
@@ -157,7 +163,7 @@ export class WhisperStt implements SttLike {
         this.o.onLog?.(`Whisper: ${(e as Error).message}; a reiniciar`);
         try {
           await this.launch();
-          return this.parse(await this.request(pcm));
+          return this.parse(await this.request(pcm, answer), answer);
         } catch (e2) {
           this.dead = true;
           throw e2;
@@ -169,8 +175,12 @@ export class WhisperStt implements SttLike {
     return r;
   }
 
-  private parse(m: any): Heard {
-    const text = trustworthy(String(m.text ?? ""), Number(m.nsp ?? 0), Number(m.lp ?? 0)) ? String(m.text).trim() : "";
+  private parse(m: any, answer: boolean): Heard {
+    const nsp = Number(m.nsp ?? 0);
+    const lp = Number(m.lp ?? 0);
+    // encaminhado para sim/não, o ruído sai como uma dessas palavras com lp ≈ -0.9 (uma resposta a sério: -0.4 ou melhor)
+    const sure = !answer || (nsp < 0.5 && lp > -0.7);
+    const text = sure && trustworthy(String(m.text ?? ""), nsp, lp) ? String(m.text).trim() : "";
     return { text, lang: m.language === "en" ? "en" : "pt", prob: Number(m.prob ?? 1) };
   }
 
@@ -213,11 +223,11 @@ export class FallbackStt implements SttLike {
     this.note(e.message.split("\n")[0], "fail");
   }
 
-  async transcribe(pcm: Float32Array): Promise<string | Heard> {
+  async transcribe(pcm: Float32Array, hints?: SttHints): Promise<string | Heard> {
     const p = this.primary;
     if (p && !p.dead) {
       try {
-        return await p.transcribe(pcm);
+        return await p.transcribe(pcm, hints);
       } catch (e) {
         this.fail(e as Error);
       }

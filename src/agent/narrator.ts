@@ -1,6 +1,8 @@
 // Converte eventos de ferramentas em frases curtas de progresso, com limite de ritmo.
 import { t, type Lang } from "../i18n.js";
+import { homedir } from "node:os";
 import { describeAppTool } from "../app/describe.js";
+import { commandQuestion, plain } from "./command.js";
 
 const SILENT = new Set([
   "Read",
@@ -61,6 +63,11 @@ function bashPhrase(cmd: string, lang: Lang): string | null {
   return t(lang, "progCommand");
 }
 
+/** O que está a fazer agora, para quem pergunta (aqui até o que a narração cala, como ler ficheiros, se diz). */
+export function describeActivity(name: string, input: any, lang: Lang): string {
+  return describeProgress(name, input, lang) ?? t(lang, SILENT.has(name) ? "progRead" : "progCommand");
+}
+
 export class Narrator {
   private last = -Infinity;
   enabled: boolean;
@@ -86,20 +93,24 @@ export class Narrator {
   }
 }
 
+/** O ficheiro de uma pergunta: fora do projeto diz-se o caminho todo (um «config» qualquer pode ser o do sistema). */
+function askedFile(p: unknown, lang: Lang, cwd?: string): string {
+  if (typeof p !== "string" || !cwd || !/^[/~]/.test(p) || p === cwd || p.startsWith(cwd.replace(/\/+$/, "") + "/")) return spokenFile(p, lang);
+  const home = homedir();
+  return plain(p.startsWith(home + "/") ? "~" + p.slice(home.length) : p);
+}
+
 /** Pergunta de permissão falada. */
-export function describePermission(tool: string, input: any, lang: Lang = "pt"): string {
+export function describePermission(tool: string, input: any, lang: Lang = "pt", cwd?: string): string {
   switch (tool) {
-    case "Bash": {
-      const cmd = String(input?.command ?? "").split("\n")[0];
-      const short = cmd.length > 80 ? cmd.slice(0, 80) + "…" : cmd;
-      return t(lang, "permBash", { cmd: short });
-    }
+    case "Bash":
+      return commandQuestion(String(input?.command ?? ""), lang).question;
     case "Edit":
     case "MultiEdit":
     case "NotebookEdit":
-      return t(lang, "permEdit", { file: spokenFile(input?.file_path ?? input?.notebook_path, lang) });
+      return t(lang, "permEdit", { file: askedFile(input?.file_path ?? input?.notebook_path, lang, cwd) });
     case "Write":
-      return t(lang, "permWrite", { file: spokenFile(input?.file_path, lang) });
+      return t(lang, "permWrite", { file: askedFile(input?.file_path, lang, cwd) });
     case "WebFetch": {
       let host: string;
       try {

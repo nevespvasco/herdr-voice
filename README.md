@@ -58,6 +58,7 @@ You can change the path, model and device under `[stt]` in `hv.config.toml`.
 ```bash
 cd ~/my-project
 hv                  # start talking
+hv --continue       # pick up the last conversation in this folder
 HV_LANG=en hv       # start in English and stay there
 hv --text           # type instead of using the microphone
 ```
@@ -66,6 +67,9 @@ hv --text           # type instead of using the microphone
 | --- | --- |
 | "Stop" | The voice goes quiet and Claude is interrupted |
 | "Repeat that" | Reads the last answer again |
+| "What are you doing?" | Tells you what it is working on, without interrupting |
+| "Slower" / "faster", "louder" / "quieter" | Adjusts the voice, and remembers it |
+| "New conversation" | Forgets this conversation and starts another |
 | "Speak English" / "fala português" | Switches language |
 | "Just do what I say" / "Ask me again" | Changes the permission mode |
 
@@ -76,6 +80,8 @@ hv --text           # type instead of using the microphone
 | `x` | Stop | `t` | Type a message |
 | `p` | Repeat the answer | `r` | Open the session in Claude Code |
 | `n` | Narration on or off | `q` | Quit |
+
+A cough or an "okay" while it works does not interrupt it: the voice pauses and carries on where it was.
 
 You can control a running `hv` from another terminal with `hv ctl`, for example `hv ctl voice` or `hv ctl stop`.
 
@@ -89,10 +95,12 @@ You can control a running `hv` from another terminal with `hv ctl`, for example 
 | Mode | What it asks about |
 | --- | --- |
 | `ask` | Every write, command and app change. Reading files is free. |
-| `do` (default) | Only what is hard to undo or leaves your machine: `rm -r`, `sudo`, `git push --force`, sending messages and similar. |
+| `do` (default) | Only what is hard to undo or leaves your machine: `rm -r`, `find -delete`, `sudo`, `git push --force`, `npm publish`, reading keys and `.env` files, sending messages and similar. |
 | `auto` | Nothing, including risky actions. |
 
-Switch at any time by voice, with the `a` key, or with `hv ctl allow ask|do|auto`. Turning on `auto` by voice asks you to confirm first. A tool you answered "never" to stays blocked in every mode until you quit or clear the rules.
+Switch at any time by voice, with the `a` key, or with `hv ctl allow ask|do|auto`. Turning on `auto` by voice asks you to confirm first. A tool you answered "never" to stays blocked in every mode until you quit or clear the rules. "Always" covers one command, such as `git add`, and never a risky one.
+
+When a command is too long to say, `hv` tells you so, names the risky part, and shows all of it on screen.
 
 ## Choose a model
 
@@ -133,9 +141,9 @@ The [reference](docs/reference.md) covers configuration, echo cancellation, dire
 ## Good to know
 
 - **Use headphones or echo cancellation.** Otherwise the microphone hears `hv` speaking. See [Echo](docs/reference.md#echo).
-- **Conversations are logged as text on your disk**, in `~/.local/state/hv/sessions`. Audio is never saved.
-- **Only start it in folders you trust.** `hv` reads `hv.config.toml` from the current folder, and that file can change the permission mode and which programs it runs.
-- **Some output is only in Portuguese**, including `hv doctor`, the installers and most code comments. The voice and the main screen support both languages.
+- **Conversations are logged as text on your disk** for 30 days, in `~/.local/state/hv/sessions`. Audio is never saved. You can change the period or turn it off under `[log]` in `hv.config.toml`.
+- **Only start it in folders you trust.** An `hv.config.toml` there cannot loosen permissions or choose programs, but Claude Code still loads the project's own `.claude` settings, as it does in the terminal.
+- **Most code comments are in Portuguese.** What `hv` says and prints is in both languages, except for a few rare error details.
 
 ## Development
 

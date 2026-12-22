@@ -7,9 +7,10 @@
 `hv` uses the first file it finds:
 
 1. the path in `HV_CONFIG`
-2. `hv.config.toml` in the current folder
-3. `~/.config/hv/config.toml`
-4. `hv.config.toml` in this repository
+2. `~/.config/hv/config.toml`
+3. `hv.config.toml` in this repository
+
+An `hv.config.toml` in the folder where you start `hv` is read on top of that, but it can only tune the conversation: `[ui]`, `[vad]`, `[narration]`, `[tts]` and the `[stt]` vocabulary. It can also make permissions stricter (`mode = "ask"`, `readOnlyAuto = false`). Anything else in it is ignored, and `hv` tells you which keys.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -17,10 +18,13 @@
 | `[permissions] mode` | `do` | `ask`, `do` or `auto` |
 | `[permissions] readOnlyAuto` | `true` | Let Claude read files without asking |
 | `[ui] language` | `auto` | `auto`, `en` or `pt` |
-| `[vad] minSilence` | `1.0` | Seconds of silence that end a sentence |
+| `[vad] minSilence` | `1.0` | Seconds of silence that always end a sentence |
+| `[vad] earlySilence` | `0.4` | Silence after which it starts transcribing; `0` turns this off. See [When a sentence ends](#when-a-sentence-ends) |
 | `[vad] threshold` | `0.4` | Lower picks up quieter speech |
 | `[stt] engine` | `whisper` | `whisper`, or `parakeet` for CPU only |
 | `[stt] vocabularyEn`, `vocabulary` | | Words to help Whisper with, in English and Portuguese |
+| `[narration] waitSound` | `true` | A soft sound now and then during long silent work |
+| `[log] enabled`, `keepDays` | `true`, `30` | Session logs; `keepDays = 0` keeps them forever |
 | `[echo] mode` | `auto` | See [Echo](#echo) |
 | `[audio] mic`, `speaker` | automatic | PipeWire node names; `hv mics` lists them |
 | `[app] control` | `true` | Let Claude control the Herdr app |
@@ -32,18 +36,28 @@ Environment variables override some of these for one run: `HV_LANG`, `HV_PERMISS
 
 | Command | Purpose |
 | --- | --- |
-| `hv` | Start. Options: `--text`, `--silent`, `--no-ui`, `--cwd DIR`, `--resume ID` |
+| `hv` | Start. Options: `--text`, `--silent`, `--no-ui`, `--cwd DIR`, `--continue` (`-c`), `--resume ID` |
 | `hv doctor` | Check models, audio, GPU and Herdr |
 | `hv say "text"` | Speak a phrase, to test the audio output |
 | `hv mics` | List microphones and outputs |
 | `hv log [n]` | Show the latest session, or an earlier one |
 | `hv models` / `hv model NAME` | List or choose models |
-| `hv ctl COMMAND` | Control a running `hv`: `voice`, `mute`, `stop`, `narrate`, `repeat`, `language`, `direct`, `allow`, `model`, `yes`, `no`, `say`, `status`, `resume-tui`, `quit` |
+| `hv ctl COMMAND` | Control a running `hv`: `voice`, `mute`, `stop`, `narrate`, `repeat`, `language`, `direct`, `allow`, `model`, `new`, `speed`, `volume`, `yes`, `no`, `say`, `status`, `resume-tui`, `quit` |
+
+Messages follow `HV_LANG`, then the language `hv` last used, then your system language. `hv ctl` exits with code 3 when `hv` is not running.
+
+When the Herdr app starts `hv` in the background, `hv` quits about 12 seconds after you close the app. Restarting the app within 10 seconds keeps it running. An `hv` in a terminal is not affected.
+
+## When a sentence ends
+
+`hv` starts transcribing after a short pause (`earlySilence`). If the text looks like a complete sentence, it goes on after about 0.6 seconds of silence. If it ends in a word like "and" or "for", or has no final punctuation, `hv` waits for the full `minSilence`.
+
+While a question is open, "no" counts at once, but "yes" always waits for the full pause, in case you change your mind. A "yes" that you started to say before the question appeared does not count.
 
 ## Permission answers
 
 - **"Yes" / "no"** answers this question. If `hv` does not understand, it asks again; the third unclear answer counts as no.
-- **"Always" / "never"** is remembered for that tool until you quit. For shell commands it applies to that command, such as `find`.
+- **"Always" / "never"** is remembered for that tool until you quit. For shell commands, "always" covers one program and subcommand, such as `git add`. Chained commands, programs that run other programs (`bash -c`, `python`) and risky actions can only be approved once. "Never" also blocks the command inside a chain.
 - **"Accept all"** switches to `auto` mode.
 - **"Cancel"** refuses and drops anything you said while the question was open.
 
@@ -86,7 +100,7 @@ Then choose "Echo Cancel Sink" as your output, and run `hv doctor` to check that
 
 ## No sound?
 
-If the system output is digital or HDMI with nothing connected, the voice plays but nobody hears it. `hv` switches to a Bluetooth or analog output when there is one, and warns you when there is not. Run `hv doctor` to see which output it chose. To choose it yourself, set `audio.speaker`, or use `"default"` to always follow the system.
+If the system output is digital or HDMI with nothing connected, the voice plays but nobody hears it. `hv` switches to a Bluetooth or analog output when there is one, and warns you when there is not. If the output changes while it runs, the echo protection changes with it. Run `hv doctor` to see which output it chose. To choose it yourself, set `audio.speaker`, or use `"default"` to always follow the system.
 
 ## Direct mode
 
@@ -110,7 +124,7 @@ Opening and showing things in the app never asks. Closing tabs, writing in termi
 
 ## Session logs
 
-Each session is a JSON Lines file in `~/.local/state/hv/sessions`, readable only by your user. It holds what was heard, what was spoken, and each permission question with its answer. Set `HV_LOG_DIR` to store it elsewhere.
+Each session is a JSON Lines file in `~/.local/state/hv/sessions`, readable only by your user, and deleted after 30 days (`[log] keepDays`). It holds what was heard, what was spoken, and each permission question with its answer. Set `HV_LOG_DIR` to store it elsewhere.
 
 ## Source layout
 

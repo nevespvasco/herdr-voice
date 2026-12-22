@@ -15,6 +15,12 @@ export interface PermRequest {
   grant?: Grant;
   /** irreversible or leaves the machine: still asks in «do» mode (default true) */
   risky?: boolean;
+  /** what a «never» rule must match, when it is more than `grant` (every program in a compound command) */
+  denyKeys?: string[];
+  /** an agent tool even without a `grant`: «always» approves it, but only this time */
+  tool?: boolean;
+  /** everything the question refers to, for the screen, when it is too long to say */
+  detail?: string;
 }
 /** Why a question stopped waiting: the user answered, it was cancelled (stop, abort), or a rule/mode now decides it. */
 export type Reason = "user" | "cancel" | "rule" | "mode";
@@ -49,6 +55,7 @@ interface Waiting {
  * - `decided` (req, ok, via): a question was answered by a rule or the mode, without asking
  * - `mode` (mode, via, quiet): the mode changed
  * - `remembered` (grant, ok): an «always»/«never» rule was added
+ * - `once` (req, ok): the answer was «always»/«never», but it only holds for this question
  */
 export class PermissionGate extends EventEmitter {
   private _mode: PermMode;
@@ -75,20 +82,27 @@ export class PermissionGate extends EventEmitter {
     return !!this.active || this.queue.length > 0;
   }
 
+  private denied(req: PermRequest): boolean {
+    return (!!req.grant && this.deny.has(req.grant.key)) || !!req.denyKeys?.some((k) => this.deny.has(k));
+  }
+
+  /** «Always» covers a tool, never something risky: `git push` accepted once and for all is not `git push --force`. */
+  private allowed(req: PermRequest): boolean {
+    return !!req.grant && req.risky !== true && this.allow.has(req.grant.key);
+  }
+
   /** The rule, in one place: «never» wins, then auto, then «always», then «do» for what is not risky; otherwise ask. */
   decide(req: PermRequest): boolean | undefined {
-    const key = req.grant?.key;
-    if (key && this.deny.has(key)) return false;
+    if (this.denied(req)) return false;
     if (this._mode === "auto") return true;
-    if (key && this.allow.has(key)) return true;
+    if (this.allowed(req)) return true;
     if (this._mode === "do" && req.risky === false) return true;
     return undefined;
   }
 
   private viaOf(req: PermRequest): string {
-    const key = req.grant?.key;
-    if (key && this.deny.has(key)) return "nunca";
-    if (key && this.allow.has(key)) return "sempre";
+    if (this.denied(req)) return "nunca";
+    if (this.allowed(req)) return "sempre";
     return this._mode === "auto" ? "modo automático" : "faz o que digo";
   }
 
@@ -127,7 +141,8 @@ export class PermissionGate extends EventEmitter {
     if (!w) return;
     this.active = undefined;
     if (scope === "all" && ok) this.setMode("auto", via);
-    else if (scope === "tool" && w.req.grant) this.remember(w.req.grant, ok);
+    else if (scope === "tool" && w.req.grant && !(ok && w.req.risky === true)) this.remember(w.req.grant, ok);
+    else if (scope === "tool") this.emit("once", w.req, ok);
     w.resolve(ok);
     const r: Resolved = { req: w.req, ok, reason, via, scope };
     this.emit("resolved", r);
@@ -171,7 +186,7 @@ export class PermissionGate extends EventEmitter {
     const w = this.active;
     if (!w) return { kind: "none" };
     const a = classifyAnswer(text, lang);
-    if ((a === "yes_always" || a === "no_always") && !w.req.grant) return { kind: "not_a_tool" };
+    if ((a === "yes_always" || a === "no_always") && !w.req.grant && !w.req.tool) return { kind: "not_a_tool" };
     if (a === "unclear" && text.trim().split(/\s+/).length >= HOLD_WORDS) return { kind: "hold", question: w.req.question };
     if (a === "unclear" && ++this.unclear < 3) return { kind: "unclear" };
     const ok = a === "yes" || a === "yes_always" || a === "yes_all";

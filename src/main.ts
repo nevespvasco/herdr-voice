@@ -5,7 +5,7 @@ import { unlinkSync, writeFileSync } from "node:fs";
 import type { Server } from "node:net";
 import { createAppRunner, type AppRunner, type ExecFn } from "./app/tools.js";
 import { AgentSession, type AgentEvent, type AgentLike, type SessionOptions } from "./agent/session.js";
-import { Narrator } from "./agent/narrator.js";
+import { Narrator, describeActivity } from "./agent/narrator.js";
 import { findEchoCancelSource } from "./audio/devices.js";
 import { Mic } from "./audio/mic.js";
 import { Speaker } from "./audio/speaker.js";
@@ -15,14 +15,14 @@ import { heard as heardOf, type EarconKind, type Heard, type MicLike, type Speak
 import { UserError, friendlyAgentError, friendlyMicError } from "./errors.js";
 import type { Config, EchoMode } from "./config.js";
 import { serve, socketPath, type Command } from "./control/socket.js";
-import { PermissionGate, type PermMode, type PermRequest, type Resolved } from "./permissions.js";
+import { HOLD_WORDS, PermissionGate, type PermMode, type PermRequest, type Resolved } from "./permissions.js";
 import { Fsm, type State } from "./fsm.js";
 import { isLang, t, type Key, type Lang } from "./i18n.js";
 import { parseDirect, type TermInfo } from "./direct.js";
 import { SessionLog } from "./log/session-log.js";
-import { resolveLangMode, resolveModel, saveLanguage, saveModel, statePath } from "./state.js";
+import { RATE, VOLUME, loadVoice, resolveLangMode, resolveModel, saveLanguage, saveModel, saveSession, saveVoice, statePath, type VoicePrefs } from "./state.js";
 import { HerdrStatus, openResumeTui } from "./herdr/status.js";
-import { applySubstitutions, autonomyCommand, classifyAnswer, guessLanguage, isFiller, isNoise, languageCommand, voiceCommand } from "./speech/intent.js";
+import { aboutVoice, applySubstitutions, autonomyCommand, classifyAnswer, guessLanguage, isBackchannel, isComplete, isFiller, isFinalAnswer, isNoise, isStatusQuestion, languageCommand, voiceCommand } from "./speech/intent.js";
 import { Sentencer } from "./speech/sentencer.js";
 import { Stt } from "./voice/stt.js";
 import { FallbackStt, WhisperStt } from "./voice/whisper.js";
@@ -30,7 +30,20 @@ import { Tts } from "./voice/tts.js";
 import { SAMPLE_RATE, Vad } from "./voice/vad.js";
 
 const BARGE_KEEP_MS = 400;
-/** Com tantas palavras ou mais, o que dizes a meio de uma pergunta de permissão fica em espera até responderes. */
+/** Sem fala nem reconhecimento em curso durante este tempo, afinal não disseste nada: a voz continua. */
+const QUIET_MS = 500;
+/** Uma frase completa segue ao fim desta pausa (ms), mesmo que o texto chegue antes. */
+const COMPLETE_MS = 600;
+/** Trabalho em silêncio há este tempo: um toque baixo a cada WAIT_MS diz que o hv continua lá. */
+const WAIT_MS = 8000;
+/** Retomar uma conversa que o Claude Code já não tem. */
+const NO_SESSION = /no conversation found/i;
+
+interface Recognised {
+  h: Heard;
+  text: string;
+  ms: number;
+}
 
 export type Entry =
   | { kind: "you"; text: string; at: number }
@@ -144,7 +157,17 @@ export class Hv extends EventEmitter {
   private firstTokenAt = 0;
   private firstSpeechLogged = false;
   private bargeAt = 0;
-  private segmentSeq = 0;
+  private transcribing = 0;
+  private quietTimer?: ReturnType<typeof setInterval>;
+  private askedAt = 0; // quando apareceu a pergunta em curso
+  private turnAt = 0; // quando começou o turno em curso
+  private activity = ""; // a última coisa que o agente começou a fazer
+  private micTarget = "";
+  private waitTimer?: ReturnType<typeof setInterval>;
+  private soundAt = 0; // último som (voz ou toque)
+  private prefs: VoicePrefs;
+  private resumeId: string;
+  private agentAlive = false; // o agente atual já disse que arrancou
   private lastPlaybackEnd = 0;
   readonly view: View;
 
@@ -156,6 +179,10 @@ export class Hv extends EventEmitter {
     return t(this.lang, key, vars);
   }
 
+  private get stateFile(): string | false {
+    return this.o.deps?.statePath ?? statePath();
+  }
+
   private get agentDone(): boolean {
     return this.outstanding === 0;
   }
@@ -164,13 +191,16 @@ export class Hv extends EventEmitter {
     super();
     this.modelSpec = resolveModel(o.cfg, o.deps?.statePath ?? statePath());
     const { lang, auto } = resolveLangMode(o.cfg, o.deps?.statePath ?? statePath());
-    this.slog = new SessionLog(o.deps?.logDir ?? undefined);
+    this.prefs = loadVoice(this.stateFile);
+    this.resumeId = o.resume ?? "";
+    this.slog = new SessionLog(o.deps?.logDir ?? (o.cfg.log.enabled ? undefined : false), o.cfg.log.keepDays);
     this.slog.write("start", { lang, auto, stt: o.cfg.stt.engine, pid: process.pid });
     this.narrator = new Narrator(o.cfg.narration.enabled, o.cfg.narration.minIntervalSec * 1000);
     this.narrator.lang = lang;
     this.sentencer.lang = lang;
     this.output = o.deps?.output ?? (!o.deps?.speaker && !o.textMode ? new OutputWatcher(o.cfg.audio.speaker) : undefined);
     this.speaker = o.deps?.speaker ?? new Speaker(this.output ? () => this.output!.target : o.cfg.audio.speaker);
+    this.speaker.volume = this.prefs.volume;
     this.herdr = o.deps?.herdr ?? new HerdrStatus();
     this.view = {
       state: "idle",
@@ -249,10 +279,10 @@ export class Hv extends EventEmitter {
     }
 
     if (!this.o.textMode) {
-      const mic = d.mic ?? new Mic(this.resolveMic());
-      if (d.mic) this.resolveMic();
+      this.micTarget = this.resolveMic();
+      const mic = d.mic ?? new Mic(this.micTarget);
       this.vad = new Vad(
-        { modelsDir: cfg.modelsDir, threshold: cfg.vad.threshold, minSilence: cfg.vad.minSilence, minSpeech: cfg.vad.minSpeech },
+        { modelsDir: cfg.modelsDir, threshold: cfg.vad.threshold, minSilence: cfg.vad.minSilence, earlySilence: cfg.vad.earlySilence, minSpeech: cfg.vad.minSpeech },
         cfg.echo.duckThreshold,
       );
       this.mic = mic;
@@ -260,7 +290,12 @@ export class Hv extends EventEmitter {
       this.mic.start();
     }
 
+    if (cfg.narration.waitSound && !this.o.silent) {
+      this.waitTimer = setInterval(() => this.waitSound(), 1000);
+      this.waitTimer.unref?.();
+    }
     this.speaker.on("drained", () => {
+      this.soundAt = Date.now();
       // logo a seguir a um barge-in o VAD já foi limpo (guardando o início da tua frase): não o apagar
       if (Date.now() - this.bargeAt > 1500) {
         this.lastPlaybackEnd = Date.now();
@@ -270,13 +305,14 @@ export class Hv extends EventEmitter {
       this.onDrained();
     });
     this.speaker.on("start", (text?: string) => {
+      this.soundAt = Date.now();
       this.slog.write("speak", { text: String(text ?? "").slice(0, 80), sink: this.output?.current.desc, kind: this.output?.current.kind });
       if (this.firstTokenAt && !this.firstSpeechLogged) {
         this.firstSpeechLogged = true;
         this.debug(`1.ª frase ouvida ${Date.now() - this.firstTokenAt} ms depois do 1.º token`);
       }
     });
-    this.speaker.on("error", (e) => this.log("error", `Altifalante: ${(e as Error).message}`));
+    this.speaker.on("error", (e) => this.log("error", `${this.tr("uiSpeaker")}: ${(e as Error).message}`));
 
     if (this.output) {
       this.output.on("change", (out: Output) => this.onOutput(out, true));
@@ -288,6 +324,7 @@ export class Hv extends EventEmitter {
     this.view.ready = true;
     this.herdr.report("idle");
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    if (cfg.ignored.length) this.log("info", this.tr("folderIgnored", { x: cfg.ignored.join(", ") }));
     if (this.view.autonomous) this.log("info", this.tr("autoOn"));
     this.log("info", this.o.textMode ? this.tr("readyText", { s: secs }) : this.tr("readyVoice", { s: secs, echo: this.view.echo }));
     if (!this.o.textMode && cfg.ui.greeting) this.say(this.tr("greeting"));
@@ -317,7 +354,15 @@ export class Hv extends EventEmitter {
   // ---------- voz ----------
 
   private wireVoice(): void {
-    const mic = this.mic!;
+    const vad = this.vad!;
+    this.wireMic(this.mic!);
+    vad.on("speech_start", (rms: number) => this.onSpeechStart("normal", rms));
+    vad.on("strict_start", (rms: number) => this.onSpeechStart("strict", rms));
+    vad.on("pause", (pcm: Float32Array, end: number) => this.onPause(pcm, end));
+    vad.on("segment", (pcm: Float32Array, end?: number) => void this.onSegment(pcm, end));
+  }
+
+  private wireMic(mic: MicLike): void {
     const vad = this.vad!;
     let levelTick = 0;
     mic.on("frame", (f: Float32Array) => {
@@ -342,25 +387,49 @@ export class Hv extends EventEmitter {
       if (this.view.voice) {
         this.view.voice = false;
         this.speaker.stop();
+        vad.clear();
         this.beep("error");
         this.log("info", this.tr("voiceOffMic"));
       }
     });
+  }
 
-    vad.on("speech_start", (rms: number) => this.onSpeechStart("normal", rms));
-    vad.on("strict_start", (rms: number) => this.onSpeechStart("strict", rms));
-    vad.on("segment", (pcm: Float32Array) => void this.onSegment(pcm));
-    // uma fala curta demais não dá segmento: não ficar preso em "a ouvir"
-    vad.on("speech_end", () => {
-      const seq = this.segmentSeq;
-      const t = setTimeout(() => {
-        if (seq === this.segmentSeq && this.fsm.is("listening") && !vad.speaking) this.fsm.go(this.agentDone ? "idle" : "working");
-      }, (this.o.cfg.vad.minSilence + 0.8) * 1000);
-      t.unref?.();
-    });
+  /** Enquanto falas a voz está em pausa; se afinal não deu frase nenhuma (tosse, fala curta demais), continua. */
+  private watchQuiet(): void {
+    if (this.quietTimer) return;
+    let last = Date.now();
+    this.quietTimer = setInterval(() => {
+      if (!this.speaker.paused && !this.fsm.is("listening")) this.unwatchQuiet();
+      else if (this.vad?.speaking || this.transcribing) last = Date.now();
+      else if (Date.now() - last >= QUIET_MS) this.nothingSaid();
+    }, 100);
+    this.quietTimer.unref?.();
+  }
+
+  private unwatchQuiet(): void {
+    if (this.quietTimer) clearInterval(this.quietTimer);
+    this.quietTimer = undefined;
+  }
+
+  /** O que se ouviu não era para mim: retoma a voz onde estava e volta ao estado de antes. */
+  private nothingSaid(): void {
+    this.unwatchQuiet();
+    if (this.speaker.paused) {
+      this.bargeAt = 0;
+      this.speaker.resume();
+    }
+    if (this.fsm.is("listening")) this.fsm.go(this.speaker.busy ? "speaking" : this.agentDone ? "idle" : "working");
+    if (!this.speaker.busy) this.onDrained();
+  }
+
+  /** A pensar ou a ler há muito tempo sem dizer nada: um toque baixo, para saberes que não morreu. */
+  private waitSound(): void {
+    if (!this.view.voice || this.speaker.busy || this.speaker.paused || !this.fsm.is("thinking", "working")) return;
+    if (Date.now() - Math.max(this.soundAt, this.turnAt) >= WAIT_MS) this.beep("wait");
   }
 
   private beep(kind: EarconKind): void {
+    this.soundAt = Date.now();
     this.speaker.beep(kind);
     this.emit("beep", kind);
   }
@@ -374,67 +443,146 @@ export class Hv extends EventEmitter {
     } else if (kind === "strict") return;
 
     if (playing || this.fsm.is("speaking", "working", "thinking")) this.bargeIn();
+    this.speaker.pause(); // o que o hv tiver para dizer espera que acabes
     if (!this.fsm.is("awaiting_permission")) this.fsm.go("listening");
+    this.watchQuiet();
   }
 
   /**
-   * Falaste por cima: cala a voz já (< 300 ms). O agente só é interrompido quando a frase
-   * fecha e é mesmo fala (ver handleUtterance); tosse ou ruído não matam o turno.
+   * Falaste por cima: cala a voz já (< 300 ms), sem esquecer o que faltava dizer. Só quando a frase fecha e é mesmo
+   * um pedido é que a voz se deita fora e o agente é interrompido (ver handleUtterance); com tosse ou «ok» continua.
    */
   private bargeIn(): void {
     this.bargeAt = Date.now();
     const wasPlaying = this.speaker.busy;
-    this.speaker.stop();
+    this.speaker.pause();
+    this.early = undefined; // o áudio recomeça a contar
     if (this.echoMode === "duck") {
       // o segmento em curso tem eco misturado: recomeça só com o último bocado (o início da tua frase),
       // e conta esse bocado como depois da voz (senão seria descartado como eco)
       this.vad?.clear(BARGE_KEEP_MS);
       this.lastPlaybackEnd = Date.now() - BARGE_KEEP_MS - 100;
     } else this.lastPlaybackEnd = Date.now();
-    if (this.fsm.is("awaiting_permission")) return; // estás a responder: não mexe no pedido
-    this.sentencer.reset();
     if (wasPlaying) this.debug(`barge-in: voz parada em ${Date.now() - this.bargeAt} ms`);
   }
 
-  private async onSegment(pcm: Float32Array): Promise<void> {
-    this.segmentSeq++;
+  /** Transcrição adiantada, feita numa pausa curta: vale se a frase acabou mesmo aí. */
+  private early?: { end: number; busy: boolean; result: Promise<Recognised> };
+
+  /**
+   * Pausa curta: transcreve já, sem dizer nem registar nada. Se a frase parece completa segue logo; senão espera-se pela
+   * pausa toda e, se não disseres mais nada, o texto já está pronto.
+   */
+  private onPause(pcm: Float32Array, end: number): void {
+    const vad = this.vad!;
+    const { earlySilence } = this.o.cfg.vad;
     const durationMs = (pcm.length / SAMPLE_RATE) * 1000;
-    // em duck, um segmento que começou antes de a voz acabar é eco (o barge-in limpa o VAD,
-    // por isso o que dizes depois de interromper começa já depois de lastPlaybackEnd)
-    if (this.echoMode === "duck") {
-      const segStart = Date.now() - durationMs - this.o.cfg.vad.minSilence * 1000;
-      if (this.speaker.busy || segStart < this.lastPlaybackEnd - 300) {
-        // palavras curtas como "para" não chegam a disparar o VAD rigoroso: ouve na mesma
-        // e, se for só um comando de paragem, obedece (o eco raramente dá uma palavra isolada)
-        if (durationMs < 1500) {
-          const h = heardOf(await this.stt!.transcribe(pcm));
-          const heard = h.text.trim();
-          if (voiceCommand(heard) === "stop" && heard.split(/\s+/).length <= 3) {
-            this.debug(`comando de paragem ouvido por cima da voz: "${heard}"`);
-            this.log("you", heard);
-            void this.stop();
-            return;
-          }
-          this.debug(`segmento descartado como eco (${Math.round(durationMs)} ms): "${heard}"`);
-          this.slog.write("ignored", { text: heard, why: "eco", ms: Math.round(durationMs) });
-        } else this.debug(`segmento descartado como eco (${Math.round(durationMs)} ms)`);
-        if (this.fsm.is("listening")) this.fsm.go(this.agentDone ? "idle" : "working");
-        return;
-      }
-    }
-    const t = Date.now();
-    const level = levelOf(pcm);
-    const h = heardOf(await this.stt!.transcribe(boost(pcm)));
-    const text = applySubstitutions(h.text, this.o.cfg.substitutions);
-    this.debug(`STT ${Date.now() - t} ms para ${(durationMs / 1000).toFixed(1)} s [${h.lang ?? "?"} ${h.prob ?? ""}]: "${text}"`);
-    this.slog.write("heard", { text, engine: this.view.stt, lang: h.lang, prob: h.prob, ms: Date.now() - t, audioMs: Math.round(durationMs), rms: +level.rms.toFixed(4), peak: +level.peak.toFixed(3) });
-    await this.followLanguage(text, h);
-    this.handleUtterance(text, durationMs);
+    if (this.early?.busy || !this.view.ready || this.isEcho(durationMs, earlySilence)) return;
+    const pausedAt = Date.now() - earlySilence * 1000;
+    const early = { end, busy: true, result: this.recognise(pcm) };
+    this.early = early;
+    const still = () => this.early === early && vad.speaking && !vad.talking;
+    early.result.then(
+      async (r) => {
+        early.busy = false;
+        const lang = r.h.lang ?? this.lang;
+        if (!(this.perms.pending ? isFinalAnswer(r.text, this.lang) : isComplete(r.text, lang))) return;
+        const wait = pausedAt + COMPLETE_MS - Date.now();
+        if (wait > 0) await new Promise((ok) => setTimeout(ok, wait));
+        if (!still()) return; // continuaste a falar, ou a pausa toda já a fechou
+        this.early = undefined;
+        vad.clear(300); // guarda o início do que comeces a dizer agora
+        this.transcribing++;
+        await this.take(pcm, r, pausedAt - durationMs).finally(() => this.transcribing--);
+      },
+      () => {
+        if (this.early === early) this.early = undefined; // tenta-se outra vez quando a frase fechar
+      },
+    ).catch((e) => this.log("error", String((e as Error)?.message ?? e)));
   }
 
-  /** Uma frase completa do utilizador (voz transcrita ou texto escrito). */
-  handleUtterance(text: string, durationMs = Infinity, replay = false): void {
-    text = text.trim();
+  private async recognise(pcm: Float32Array): Promise<Recognised> {
+    const t = Date.now();
+    const h = heardOf(await this.stt!.transcribe(boost(pcm), { answer: !!this.perms.pending }));
+    return { h, text: applySubstitutions(h.text, this.o.cfg.substitutions), ms: Date.now() - t };
+  }
+
+  /** Em «duck», o que começou antes de a voz acabar é eco (o barge-in limpa o VAD, por isso o que dizes depois não conta). */
+  private isEcho(durationMs: number, silence: number): boolean {
+    if (this.echoMode !== "duck") return false;
+    return this.speaker.busy || Date.now() - durationMs - silence * 1000 < this.lastPlaybackEnd - 300;
+  }
+
+  private async onSegment(pcm: Float32Array, end?: number): Promise<void> {
+    this.transcribing++;
+    try {
+      await this.hearSegment(pcm, end);
+    } catch (e) {
+      this.log("error", this.tr("errStt", { err: String((e as Error)?.message ?? e).split("\n")[0] }));
+      this.beep("error");
+      this.nothingSaid();
+    } finally {
+      this.transcribing--;
+    }
+  }
+
+  private async hearSegment(pcm: Float32Array, end?: number): Promise<void> {
+    const early = this.early;
+    this.early = undefined;
+    const durationMs = (pcm.length / SAMPLE_RATE) * 1000;
+    if (this.isEcho(durationMs, this.o.cfg.vad.minSilence)) {
+      // palavras curtas como "para" não chegam a disparar o VAD rigoroso: ouve na mesma
+      // e, se for só um comando de paragem, obedece (o eco raramente dá uma palavra isolada)
+      if (durationMs < 1500) {
+        const h = heardOf(await this.stt!.transcribe(pcm));
+        const heard = h.text.trim();
+        if (voiceCommand(heard) === "stop" && heard.split(/\s+/).length <= 3) {
+          this.debug(`comando de paragem ouvido por cima da voz: "${heard}"`);
+          this.log("you", heard);
+          void this.stop();
+          return;
+        }
+        this.debug(`segmento descartado como eco (${Math.round(durationMs)} ms): "${heard}"`);
+        this.slog.write("ignored", { text: heard, why: "eco", ms: Math.round(durationMs) });
+      } else this.debug(`segmento descartado como eco (${Math.round(durationMs)} ms)`);
+      if (this.fsm.is("listening")) this.nothingSaid();
+      return;
+    }
+    const startedAt = Date.now() - durationMs - this.o.cfg.vad.minSilence * 1000;
+    // o texto adiantado serve se não disseste mais nada entretanto (as duas deteções acabam no mesmo sítio)
+    const reuse = early && end !== undefined && Math.abs(end - early.end) < 0.15 * SAMPLE_RATE;
+    const r = (reuse && (await early.result.catch(() => undefined))) || (await this.recognise(pcm));
+    await this.take(pcm, r, startedAt);
+  }
+
+  /** Uma frase fechada e transcrita: regista-a e responde-lhe. */
+  private async take(pcm: Float32Array, { h, text, ms }: Recognised, startedAt: number): Promise<void> {
+    const durationMs = (pcm.length / SAMPLE_RATE) * 1000;
+    const level = levelOf(pcm);
+    this.debug(`STT ${ms} ms para ${(durationMs / 1000).toFixed(1)} s [${h.lang ?? "?"} ${h.prob ?? ""}]: "${text}"`);
+    this.slog.write("heard", { text, engine: this.view.stt, lang: h.lang, prob: h.prob, ms, audioMs: Math.round(durationMs), rms: +level.rms.toFixed(4), peak: +level.peak.toFixed(3) });
+    await this.followLanguage(text, h);
+    this.handleUtterance(text, durationMs, false, startedAt);
+  }
+
+  /** Há um turno em curso (sem contar os que já foram interrompidos). */
+  private get inTurn(): boolean {
+    return this.outstanding > this.drop;
+  }
+
+  /** O que o hv disse por último foi uma pergunta: um «ok» é a resposta dela. */
+  private get justAsked(): boolean {
+    return /\?\s*$/.test(this.turnSpoken[this.turnSpoken.length - 1] ?? "");
+  }
+
+  /** Uma frase completa do utilizador (voz transcrita ou texto escrito). `startedAt`: quando começaste a dizê-la. */
+  handleUtterance(text: string, durationMs = Infinity, replay = false, startedAt = Infinity): void {
+    this.respondTo(text.trim(), durationMs, replay, startedAt);
+    if (this.speaker.paused && !this.vad?.speaking) this.nothingSaid(); // nada do que estava em pausa foi substituído: continua
+  }
+
+  private respondTo(text: string, durationMs: number, replay: boolean, startedAt: number): void {
+    const voice = Number.isFinite(durationMs);
     if (!this.view.ready) {
       if (text) this.backlog.push(text);
       return;
@@ -442,6 +590,13 @@ export class Hv extends EventEmitter {
     if (this.fsm.is("awaiting_permission") && this.perms.pending) {
       if (!text) return;
       this.log("you", text);
+      // (a deteção recua o início da fala até uns 300 ms)
+      if (startedAt + 500 < this.askedAt) {
+        // começaste a falar antes de ouvires a pergunta: um «sim» desses não a aprova. Faz-se agora
+        if (text.split(/\s+/).length >= HOLD_WORDS) this.held.push({ text, durationMs });
+        return;
+      }
+      if (this.speaker.paused) this.speaker.stop(); // respondeste: não é preciso acabar de ler a pergunta
       const h = this.perms.hear(text, this.lang, "voz");
       if (h.kind === "unclear" || h.kind === "not_a_tool") this.say(this.tr("notUnderstood")); // «sempre» só vale para ferramentas
       else if (h.kind === "hold") {
@@ -453,16 +608,30 @@ export class Hv extends EventEmitter {
       return;
     }
     // o filtro de ruído é para voz transcrita; o que escreves conta sempre
-    if (!text || (Number.isFinite(durationMs) && isNoise(text, durationMs, this.o.cfg.stt))) {
+    const cmd = voiceCommand(text, voice);
+    if (!text || (voice && !cmd && isNoise(text, durationMs, this.o.cfg.stt))) {
       if (text) this.slog.write("ignored", { text, why: "ruído", ms: Math.round(durationMs) });
-      if (this.fsm.is("listening")) this.fsm.go(this.agentDone ? "idle" : "working");
+      this.nothingSaid();
       return;
     }
-    if (Number.isFinite(durationMs) && !replay && isFiller(text)) {
+    if (voice && !replay && isFiller(text)) {
       // «pronto», «hmm»: conversa solta, não um pedido
       this.slog.write("ignored", { text, why: "fragmento" });
       this.debug(`fragmento ignorado: "${text}"`);
-      if (this.fsm.is("listening")) this.fsm.go(this.agentDone ? "idle" : "working");
+      this.nothingSaid();
+      return;
+    }
+    if (voice && !replay && isBackchannel(text) && !this.justAsked && (this.inTurn || this.speaker.pending)) {
+      // «ok», «obrigado» a meio do trabalho: é para continuar, não para mudar de assunto
+      this.slog.write("ignored", { text, why: "a acompanhar" });
+      this.nothingSaid();
+      return;
+    }
+    if (this.inTurn && !this.view.direct && isStatusQuestion(text)) {
+      this.log("you", text);
+      const s = this.statusText();
+      this.log("info", s);
+      this.say(s, false, true);
       return;
     }
     if (!replay) this.log("you", text); // o que ficou em espera já foi escrito no log
@@ -474,11 +643,10 @@ export class Hv extends EventEmitter {
     if (au === "auto") {
       if (this.view.autonomous) return void this.say(this.tr("autoAlready"));
       // por voz pede uma confirmação (um erro de reconhecimento não pode tirar as perguntas sozinho); escrito, vale logo
-      if (!Number.isFinite(durationMs)) this.setAutonomous(true, "texto");
+      if (!voice) this.setAutonomous(true, "texto");
       else void this.perms.ask({ question: this.tr("autoConfirm") }).then((ok) => ok && this.setAutonomous(true, "voz"));
       return;
     }
-    const cmd = voiceCommand(text, Number.isFinite(durationMs));
     if (cmd === "stop") {
       void this.stop();
       return;
@@ -489,6 +657,15 @@ export class Hv extends EventEmitter {
     }
     if (cmd === "lang:pt" || cmd === "lang:en") {
       void this.setLanguage(cmd === "lang:en" ? "en" : "pt");
+      return;
+    }
+    if (cmd === "new") {
+      this.newConversation();
+      return;
+    }
+    // «mais rápido ou mais barato?» «mais rápido»: aí é a resposta, a não ser que fales da voz
+    if ((cmd === "slower" || cmd === "faster" || cmd === "quieter" || cmd === "louder") && !(this.justAsked && !aboutVoice(text))) {
+      this.say(this.adjustVoice(cmd), false, true);
       return;
     }
     const dc = parseDirect(text);
@@ -507,8 +684,8 @@ export class Hv extends EventEmitter {
     this.speaker.stop();
     this.sentencer.reset();
     this.commitPartial();
-    if (Number.isFinite(durationMs)) this.suggestLanguage(text);
-    if (Number.isFinite(durationMs) && this.view.voice) this.beep("heard");
+    if (voice) this.suggestLanguage(text);
+    if (voice && this.view.voice) this.beep("heard");
     if (this.outstanding > 0 && this.o.cfg.agent.interruptAgentOnBargeIn) {
       // pediste outra coisa a meio de um turno: os resultados que faltam são do turno antigo
       this.drop = this.outstanding;
@@ -517,6 +694,64 @@ export class Hv extends EventEmitter {
       this.log("info", this.tr("interrupted"));
     }
     this.sendToAgent(text);
+  }
+
+  /** «Mais devagar», «mais alto»: muda um passo, fica guardado e responde já na voz nova. */
+  private adjustVoice(cmd: "slower" | "faster" | "quieter" | "louder"): string {
+    const isRate = cmd === "slower" || cmd === "faster";
+    const { min, max, step } = isRate ? RATE : VOLUME;
+    const now = isRate ? this.prefs.rate : this.prefs.volume;
+    const next = Math.min(max, Math.max(min, +(now + (cmd === "slower" || cmd === "quieter" ? -step : step)).toFixed(2)));
+    if (next === now) return this.tr("prefLimit");
+    this.setVoice(isRate ? { ...this.prefs, rate: next } : { ...this.prefs, volume: next });
+    return this.tr(({ slower: "rateSlower", faster: "rateFaster", quieter: "volQuieter", louder: "volLouder" } as const)[cmd]);
+  }
+
+  private setVoice(v: VoicePrefs): void {
+    this.prefs = v;
+    this.speaker.volume = v.volume;
+    for (const voice of Object.values(this.ttsByLang)) voice.rate = v.rate;
+    saveVoice(v, this.stateFile);
+    this.slog.write("voice", { ...v });
+  }
+
+  /** Esquece esta conversa e começa outra (a antiga continua no Claude Code: `hv --resume ID`). */
+  newConversation(): string {
+    this.speaker.stop();
+    this.sentencer.reset();
+    this.commitPartial();
+    this.exitDirect(true);
+    const old = this.agent;
+    this.agent = undefined; // o que ainda vier do antigo ignora-se
+    this.outstanding = this.drop = 0;
+    if (this.watchdog) clearTimeout(this.watchdog);
+    this.watchdog = undefined;
+    // antes de fechar a pergunta: ao resolver-se, ela manda o que estava à espera
+    this.held = [];
+    this.turnSpoken = [];
+    this.lastReply = this.lastSent = this.retriedMsg = "";
+    this.resumeId = this.view.sessionId = this.view.model = this.herdr.sessionId = "";
+    this.perms.cancelAll("parar");
+    saveSession(this.o.cwd, "", this.stateFile);
+    try {
+      old?.close();
+    } catch {
+      /* já fechado */
+    }
+    this.agentStale = false;
+    this.ensureAgent();
+    this.fsm.go("idle");
+    const msg = this.tr("newDone");
+    this.log("info", msg);
+    this.say(msg);
+    return msg;
+  }
+
+  /** O ponto da situação de um turno: o que está a fazer e há quanto tempo. */
+  private statusText(): string {
+    const secs = Math.round((Date.now() - this.turnAt) / 1000);
+    const since = secs < 5 ? "" : secs < 90 ? this.tr("statusSecs", { n: secs }) : this.tr("statusMins", { n: Math.round(secs / 60) });
+    return `${this.activity || this.tr("statusThinking")} ${since}`.trim();
   }
 
   // ---------- modo direto: o que dizes vai para um terminal ----------
@@ -596,6 +831,8 @@ export class Hv extends EventEmitter {
     if (this.turnSpoken.length) this.lastReply = this.turnSpoken.join(" ");
     this.turnSpoken = [];
     this.lastSent = text;
+    this.turnAt = Date.now();
+    this.activity = "";
     this.outstanding++;
     this.firstTokenAt = 0;
     this.firstSpeechLogged = false;
@@ -639,7 +876,7 @@ export class Hv extends EventEmitter {
       model: this.setup.model,
       env: this.setup.env,
       permissionMode: this.o.cfg.agent.permissionMode,
-      resume: this.view.sessionId || this.o.resume || undefined,
+      resume: this.view.sessionId || this.resumeId || undefined,
       askByVoice: (req, signal) => this.perms.ask(req, signal),
       trust: () => this.view.trust,
       lang: () => this.lang,
@@ -652,16 +889,19 @@ export class Hv extends EventEmitter {
       if (this.agent === a) this.onAgent(e); // ignora o que vem de um agente já substituído
     });
     this.agent = a;
+    this.agentAlive = false;
     return a;
   }
 
   private onAgent(e: AgentEvent): void {
     switch (e.t) {
       case "init":
+        this.agentAlive = true;
         if (e.sessionId === this.view.sessionId && this.view.model) break;
         this.view.sessionId = e.sessionId;
         this.view.model = e.model;
         this.herdr.sessionId = e.sessionId;
+        saveSession(this.o.cwd, e.sessionId, this.stateFile);
         this.herdr.report(this.fsm.state);
         this.debug(`sessão ${e.sessionId} · ${e.model} · credencial: ${e.apiKeySource}`);
         break;
@@ -677,12 +917,15 @@ export class Hv extends EventEmitter {
       case "agent_tool":
         if (this.drop > 0) break;
         this.commitPartial();
+        this.activity = describeActivity(e.name, e.input, this.lang);
         this.log("tool", toolLabel(e.name, e.input));
         this.sentencer.flush((s) => this.say(s, true));
         this.narrator.maybeSay(e, (s) => this.say(s));
         if (this.fsm.is("thinking", "speaking", "listening")) this.fsm.go("working");
         break;
       case "agent_done":
+        // retomar uma conversa que já não existe: o erro vem a seguir e trata do pedido (recover)
+        if (!e.ok && !this.agentAlive && NO_SESSION.test(e.result ?? "")) break;
         this.outstanding = Math.max(0, this.outstanding - 1);
         if (this.drop > 0) {
           // fim de um turno que interrompemos; o novo já está a caminho
@@ -710,7 +953,8 @@ export class Hv extends EventEmitter {
   /** O agente morreu (processo, rede, login). Recria-o com a mesma sessão e tenta a última mensagem uma vez. */
   private recover(message: string): void {
     const f = friendlyAgentError(message, this.lang);
-    this.log("error", this.tr("agentError", { text: f.text }));
+    const lost = NO_SESSION.test(message) && !!(this.view.sessionId || this.resumeId);
+    if (!lost) this.log("error", this.tr("agentError", { text: f.text }));
     const wanted = this.outstanding - this.drop > 0 ? this.lastSent : "";
     this.outstanding = 0;
     this.drop = 0;
@@ -726,6 +970,18 @@ export class Hv extends EventEmitter {
     } catch {
       /* já morto */
     }
+    if (lost) {
+      // pediste para retomar uma conversa que já não existe: segue numa nova, sem perder o que disseste
+      this.resumeId = this.view.sessionId = "";
+      this.log("info", this.tr("resumeLost"));
+      this.say(this.tr("resumeLost"));
+      if (wanted) this.sendToAgent(wanted);
+      else {
+        this.fsm.go("idle");
+        this.ensureAgent();
+      }
+      return;
+    }
     this.beep("error");
     if (!f.fatal && wanted && wanted !== this.retriedMsg) {
       this.retriedMsg = wanted;
@@ -740,7 +996,7 @@ export class Hv extends EventEmitter {
 
   private onDrained(): void {
     this.refreshAgentIfStale();
-    if (this.speaker.busy) return;
+    if (this.speaker.busy || this.speaker.paused) return;
     if (this.agentDone && this.fsm.is("speaking", "working", "thinking")) this.fsm.go("idle");
     else if (!this.agentDone && this.fsm.is("speaking")) this.fsm.go("working");
     // frases que disseste enquanto esperavas uma resposta de permissão: seguem agora que o turno acabou
@@ -777,12 +1033,35 @@ export class Hv extends EventEmitter {
       this.warnedSink = "";
       this.log("info", this.tr("outChanged", { name: out.desc }));
     }
+    if (changed) this.refreshEcho();
   }
 
-  private say(text: string, reply = false): void {
+  /** Outra saída pode pedir outra proteção de eco (tiraste os auscultadores) e outro microfone. */
+  private refreshEcho(): void {
+    if (!this.mic || this.o.cfg.echo.mode !== "auto") return;
+    const before = this.echoMode;
+    const target = this.resolveMic();
+    if (this.echoMode !== before) {
+      this.vad?.clear();
+      this.slog.write("echo", { mode: this.echoMode });
+      if (this.echoMode !== "duck") this.log("info", this.tr("echoNow", { echo: this.echoMode })); // «duck» já se explica em resolveMic
+    }
+    if (target !== this.micTarget && !this.o.deps?.mic) {
+      this.micTarget = target;
+      this.mic.stop();
+      this.mic.removeAllListeners();
+      this.mic.on("error", () => undefined); // o fecho do antigo não é uma avaria
+      this.mic = new Mic(target);
+      this.wireMic(this.mic);
+      if (this.view.voice) this.mic.start();
+    }
+  }
+
+  /** `next`: já a seguir, antes do que está à espera de ser dito. */
+  private say(text: string, reply = false, next = false): void {
     if (reply) this.turnSpoken.push(text);
     if (!this.tts || !this.view.voice) return;
-    this.speaker.enqueue(this.tts.synth(text), text);
+    this.speaker.enqueue(this.tts.synth(text), text, next);
   }
 
   // ---------- idioma ----------
@@ -797,6 +1076,7 @@ export class Hv extends EventEmitter {
         ? await dep(lang)
         : dep
       : await Tts.create(this.o.cfg.modelsDir, this.o.cfg.tts.speed, this.o.cfg.voices[lang], lang);
+    if (voice) voice.rate = this.prefs.rate;
     this.ttsByLang[lang] = voice;
     return voice;
   }
@@ -826,7 +1106,7 @@ export class Hv extends EventEmitter {
     this.tts = voice;
     this.view.auto = auto;
     this.slog.write("language", { lang, auto });
-    saveLanguage(this.o.cfg, lang, this.o.deps?.statePath ?? statePath(), auto);
+    saveLanguage(this.o.cfg, lang, this.stateFile, auto);
     // o prompt do agente é no idioma antigo: recria-se quando não houver turno em curso. Em automático não é preciso:
     // o prompt já manda responder na língua da última mensagem (e recriar o agente a cada troca seria um arranque a frio)
     if (!auto) {
@@ -841,7 +1121,7 @@ export class Hv extends EventEmitter {
 
   private setAuto(auto: boolean): void {
     this.view.auto = auto;
-    saveLanguage(this.o.cfg, this.lang, this.o.deps?.statePath ?? statePath(), auto);
+    saveLanguage(this.o.cfg, this.lang, this.stateFile, auto);
     this.agentStale = true; // o prompt muda ("responde na língua do utilizador")
     this.refreshAgentIfStale();
     this.changed();
@@ -944,9 +1224,11 @@ export class Hv extends EventEmitter {
       this.slog.write("permission_answer", { ok, silent: true, via, question: req.question });
     });
     g.on("asking", (req: PermRequest) => {
+      this.askedAt = Date.now();
       this.commitPartial();
       this.sentencer.flush((s) => this.say(s, true));
       this.view.pendingQuestion = req.question;
+      if (req.detail) this.log("info", req.detail.slice(0, 2000)); // a pergunta não diz tudo: o resto vê-se
       this.log("permission", req.question);
       this.fsm.go("awaiting_permission");
       this.say(req.question + this.tr("askSuffix"));
@@ -957,6 +1239,7 @@ export class Hv extends EventEmitter {
       this.say(msg);
       this.log("info", msg);
     });
+    g.on("once", (_req: PermRequest, ok: boolean) => this.say(this.tr(ok ? "onceOnly" : "onceDenied")));
     g.on("resolved", (r: Resolved) => {
       this.slog.write("permission_answer", { ok: r.ok, silent: r.reason !== "user", via: r.via, question: r.req.question });
       this.view.pendingQuestion = undefined;
@@ -1046,6 +1329,15 @@ export class Hv extends EventEmitter {
         const a = arg.trim();
         return a ? this.setModel(a) : this.tr("modelNow", { x: this.modelSpec || "default" });
       }
+      case "new":
+        return this.newConversation();
+      case "speed":
+      case "volume": {
+        const a = arg.trim().toLowerCase();
+        const down = /^(-|down|slower|quieter|menos)$/.test(a);
+        if (down || /^(\+|up|faster|louder|mais)$/.test(a)) this.adjustVoice(cmd === "speed" ? (down ? "slower" : "faster") : down ? "quieter" : "louder");
+        return this.tr(cmd === "speed" ? "speedNow" : "volumeNow", { x: cmd === "speed" ? this.prefs.rate : this.prefs.volume });
+      }
       case "quit":
         setTimeout(() => this.emit("quit"), 150); // deixa a resposta chegar a quem pediu
         return this.tr("retQuit");
@@ -1125,7 +1417,7 @@ export class Hv extends EventEmitter {
     this.modelSpec = s;
     this.view.model = "";
     this.slog.write("model", { model: s });
-    saveModel(this.o.cfg, s, this.o.deps?.statePath ?? statePath());
+    saveModel(this.o.cfg, s, this.stateFile);
     this.agentStale = true;
     this.refreshAgentIfStale();
     const msg = this.tr("modelNow", { x: s || "default" });
@@ -1164,6 +1456,8 @@ export class Hv extends EventEmitter {
   shutdown(): void {
     if (this.watchdog) clearTimeout(this.watchdog);
     if (this.heartbeat) clearInterval(this.heartbeat);
+    this.unwatchQuiet();
+    if (this.waitTimer) clearInterval(this.waitTimer);
     this.output?.stop();
     this.speaker.stop();
     this.mic?.stop();

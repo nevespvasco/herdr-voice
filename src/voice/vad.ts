@@ -10,16 +10,18 @@ export interface VadOptions {
   threshold: number;
   minSilence: number;
   minSpeech: number;
+  /** Pausa (s) a partir da qual já vale a pena transcrever, sem fechar a frase; 0 desliga. */
+  earlySilence?: number;
 }
 
-function makeVad(o: VadOptions, threshold: number) {
+function makeVad(o: VadOptions, threshold: number, minSilence = o.minSilence) {
   return new sherpa.Vad(
     {
       sileroVad: {
         model: join(o.modelsDir, "silero_vad.onnx"),
         threshold,
         minSpeechDuration: o.minSpeech,
-        minSilenceDuration: o.minSilence,
+        minSilenceDuration: minSilence,
         maxSpeechDuration: 30,
         windowSize: WINDOW,
       },
@@ -36,12 +38,19 @@ function makeVad(o: VadOptions, threshold: number) {
  * Silero VAD. Emite:
  *  - "speech_start" (rms)   quando a deteção passa de falso a verdadeiro
  *  - "speech_end"           quando a deteção volta a falso (pode não haver segmento: fala curta demais)
- *  - "segment" (Float32Array) quando a pausa fecha a frase
+ *  - "pause" (Float32Array, fim) numa pausa curta: a frase até aqui, que pode já estar completa
+ *  - "segment" (Float32Array, fim) quando a pausa fecha a frase
  *  - "strict_start" (rms)   igual a speech_start mas com limiar alto (barge-in sem eco cancelado)
  */
 export class Vad extends EventEmitter {
   private vad: any;
   private strict: any;
+  private early?: any;
+  private earlyDetected = false;
+  // áudio desde o início da frase, com a posição absoluta que o sherpa usa (conta a partir do último reset)
+  private audio: Float32Array[] = [];
+  private audioStart = 0;
+  private phraseStart?: number;
   private pending = new Float32Array(0);
   private detected = false;
   private strictDetected = false;
@@ -54,6 +63,7 @@ export class Vad extends EventEmitter {
     super();
     this.vad = makeVad(o, o.threshold);
     this.strict = makeVad(o, strictThreshold);
+    if (o.earlySilence && o.earlySilence < o.minSilence) this.early = makeVad(o, o.threshold, o.earlySilence);
   }
 
   accept(frame: Float32Array): void {
@@ -85,6 +95,7 @@ export class Vad extends EventEmitter {
       if (this.history.length > 24) this.history.shift();
     }
     this.vad.acceptWaveform(w);
+    if (this.early) this.keepAudio(w);
     this.strict.acceptWaveform(w);
     const r = rms(w);
     const d = this.vad.isDetected();
@@ -98,8 +109,38 @@ export class Vad extends EventEmitter {
     while (!this.vad.isEmpty()) {
       const seg = this.vad.front(false);
       this.vad.pop();
-      this.emit("segment", Float32Array.from(seg.samples));
+      this.phraseStart = undefined;
+      this.emit("segment", Float32Array.from(seg.samples), seg.start + seg.samples.length);
     }
+    if (this.early) this.lookForPause(w);
+  }
+
+  private keepAudio(w: Float32Array): void {
+    this.audio.push(w.slice());
+    if (this.detected || this.earlyDetected || this.phraseStart !== undefined) return;
+    while (this.audio.length > SAMPLE_RATE / WINDOW) {
+      this.audio.shift();
+      this.audioStart += WINDOW;
+    }
+  }
+
+  private lookForPause(w: Float32Array): void {
+    this.early.acceptWaveform(w);
+    this.earlyDetected = this.early.isDetected();
+    while (!this.early.isEmpty()) {
+      const seg = this.early.front(false);
+      this.early.pop();
+      if (!this.detected) continue; // a frase já fechou
+      this.phraseStart ??= seg.start as number;
+      const end = seg.start + seg.samples.length;
+      this.emit("pause", this.slice(this.phraseStart, end), end);
+    }
+  }
+
+  private slice(from: number, to: number): Float32Array {
+    const all = new Float32Array(this.audio.length * WINDOW);
+    this.audio.forEach((a, i) => all.set(a, i * WINDOW));
+    return all.slice(Math.max(0, from - this.audioStart), to - this.audioStart);
   }
 
   /**
@@ -115,7 +156,11 @@ export class Vad extends EventEmitter {
     const keep = keepMs > 0 ? this.history.slice(-Math.ceil((keepMs / 1000) * (SAMPLE_RATE / WINDOW))) : [];
     this.vad.reset?.() ?? this.vad.clear();
     this.strict.reset?.() ?? this.strict.clear();
-    this.detected = this.strictDetected = false;
+    this.early?.reset?.() ?? this.early?.clear();
+    this.detected = this.strictDetected = this.earlyDetected = false;
+    this.audio = [];
+    this.audioStart = 0;
+    this.phraseStart = undefined;
     this.history = [];
     this.pending = new Float32Array(0);
     if (!keep.length) return;
@@ -128,8 +173,14 @@ export class Vad extends EventEmitter {
     this.history = keep.map((w) => w.slice());
   }
 
+  /** Uma frase em curso (uma pausa ainda não a fechou). */
   get speaking(): boolean {
     return this.detected;
+  }
+
+  /** A falar neste momento, sem pausa. */
+  get talking(): boolean {
+    return this.early ? this.earlyDetected : this.detected;
   }
 }
 

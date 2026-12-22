@@ -173,7 +173,7 @@ export class AgentSession extends EventEmitter implements AgentLike {
             this.out({
               t: "agent_done",
               ok: m.subtype === "success" && !m.is_error,
-              result: typeof m.result === "string" ? m.result : undefined,
+              result: typeof m.result === "string" ? m.result : Array.isArray(m.errors) ? m.errors.join("; ") : undefined,
               costUsd: m.total_cost_usd,
               interrupted: this.interrupting,
             });

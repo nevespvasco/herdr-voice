@@ -30,8 +30,9 @@ const SOUNDS: Record<EarconKind, [number, number][]> = {
   heard: [[1040, 55]], // ouvi-te
   end: [[880, 70], [587, 110]], // desce: terminou
   error: [[220, 160], [196, 200]],
+  wait: [[494, 40]], // discreto: ainda estou a trabalhar
 };
 
 export function earcon(kind: EarconKind): Audio {
-  return tone(SOUNDS[kind]);
+  return tone(SOUNDS[kind], kind === "wait" ? 0.05 : undefined);
 }
